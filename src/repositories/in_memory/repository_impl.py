@@ -940,6 +940,21 @@ class InMemoryParticipationRepository(ParticipationRepository):
             return updated
         return None
 
+    def set_comment(
+        self, course_id: int, participation_id: int, comment: Optional[str]
+    ) -> Optional[StudentParticipation]:
+        for key, record in self._db.participations.items():
+            if record.id != participation_id:
+                continue
+            run = self._db.decision_runs.get(record.decision_run_id)
+            session = self._db.class_sessions.get(run.class_session_id) if run else None
+            if session is None or session.course_id != course_id:
+                return None
+            updated = replace(record, comment=comment)
+            self._db.participations[key] = updated
+            return updated
+        return None
+
     def set_voided(
         self, course_id: int, participation_id: int, voided: bool
     ) -> Optional[StudentParticipation]:

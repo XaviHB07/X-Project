@@ -96,6 +96,7 @@ from src.api.schemas import (
     ManualGroupPlanRequest,
     LoginRequest,
     ParticipationBatchRequest,
+    ParticipationCommentRequest,
     ParticipationGradeVisibilityRequest,
     ParticipationResponse,
     RosterImportResponse,
@@ -2050,6 +2051,31 @@ def update_participation_grade_visibility(
 
 
 @app.patch(
+    "/courses/{course_id}/participations/{participation_id}/comment",
+    response_model=ParticipationResponse,
+    tags=["participación"],
+    dependencies=[Depends(require_course_access)],
+)
+def update_participation_comment(
+    course_id: int,
+    participation_id: int,
+    payload: ParticipationCommentRequest,
+    uow: UnitOfWork = Depends(new_unit_of_work),
+) -> ParticipationResponse:
+    with uow:
+        record = uow.participations.set_comment(
+            course_id, participation_id, (payload.comment or "").strip() or None
+        )
+        if record is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                "No se encontró la participación en el curso indicado.",
+            )
+        uow.commit()
+    return ParticipationResponse(**record.__dict__)
+
+
+@app.patch(
     "/courses/{course_id}/participations/{participation_id}/void",
     response_model=ParticipationResponse,
     tags=["participación"],
@@ -2987,6 +3013,7 @@ def live_answer(
     _require_student(user)
     return LiveAnswerResponse(**_quick_call(
         lambda: _quick_service(request).live_answer(
-            user.id, activity_id, payload.question_id, payload.selected_option
+            user.id, activity_id, payload.question_id, payload.selected_option,
+            payload.selected_options, payload.answer_text,
         )
     ))

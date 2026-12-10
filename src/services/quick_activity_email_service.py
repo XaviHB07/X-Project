@@ -209,15 +209,17 @@ class QuickActivityResultsEmailService:
     @staticmethod
     def _question_result(question, answer) -> dict:
         options = question.options or []
-        selected = answer.selected_option if answer is not None else None
-        correct = question.correct_option
+        picks, right = [], []
+        if answer is not None:
+            picks = answer.selected_options or (
+                [] if answer.selected_option is None else [answer.selected_option])
+        right = question.correct_options or (
+            [] if question.correct_option is None else [question.correct_option])
+        label = lambda items: ", ".join(options[i] for i in items if 0 <= i < len(options))
         return {
             "prompt": question.prompt,
-            "selected": (
-                options[selected] if selected is not None and 0 <= selected < len(options)
-                else "Sin respuesta"
-            ),
-            "correct": options[correct] if correct is not None and 0 <= correct < len(options) else "—",
+            "selected": label(picks) or (answer.answer_text if answer else None) or "Sin respuesta",
+            "correct": label(right) or " / ".join(question.accepted_answers or []) or "—",
             "is_correct": bool(answer and answer.is_correct),
             "points": answer.points or 0 if answer is not None else 0,
         }

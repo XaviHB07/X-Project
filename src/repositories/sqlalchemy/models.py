@@ -749,6 +749,10 @@ class QuickActivityQuestionORM(Base):
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     options: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     correct_option: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Solo si hay 2 o más correctas (correct_option guarda la primera).
+    correct_options: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Respuesta en blanco: textos que puntúan (vacío = no puntúa).
+    accepted_answers: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
 
     activity: Mapped["QuickActivityORM"] = relationship(back_populates="questions")
 
@@ -801,6 +805,7 @@ class QuickActivityAnswerORM(Base):
     )
     answer_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     selected_option: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    selected_options: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     is_correct: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     # Quiz en vivo: puntaje por acierto y rapidez, y tiempo de respuesta.
     points: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

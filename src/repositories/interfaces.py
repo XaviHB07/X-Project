@@ -542,6 +542,13 @@ class ParticipationRepository(ABC):
         ...
 
     @abstractmethod
+    def set_comment(
+        self, course_id: int, participation_id: int, comment: Optional[str]
+    ) -> Optional[StudentParticipation]:
+        """Edita el comentario de una participación del curso."""
+        ...
+
+    @abstractmethod
     def set_voided(
         self, course_id: int, participation_id: int, voided: bool
     ) -> Optional[StudentParticipation]:

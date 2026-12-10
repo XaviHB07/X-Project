@@ -39,6 +39,15 @@ function liveOptionLabel(index) {
   return LIVE_COLOR_NAMES[index] || "Color";
 }
 
+function liveTypeLabel(kind, count) {
+  if (kind === "open") return "Respuesta en blanco";
+  return `Opción múltiple · ${count} correcta${count === 1 ? "" : "s"}`;
+}
+
+function liveColorList(indexes) {
+  return (indexes || []).map(liveOptionLabel).join(", ");
+}
+
 function liveRanking(rows, limit = 5) {
   if (!rows?.length) return '<p class="form-note">Todavía no hay puntajes.</p>';
   return `<ol class="live-ranking">${rows.slice(0, limit).map((row) => `
@@ -308,7 +317,7 @@ function renderLiveStage() {
 
   if (data.phase === "question" || data.phase === "reveal") {
     const reveal = data.phase === "reveal";
-    const total = data.distribution ? data.distribution.reduce((a, b) => a + b, 0) : 0;
+    const total = data.answered_count;
     body.innerHTML = `
       <div class="live-question-head">
         <span class="live-progress">Pregunta ${data.position} de ${data.question_count}</span>
@@ -317,9 +326,13 @@ function renderLiveStage() {
         <span class="live-answered">${data.answered_count} / ${data.participant_count} respondieron</span>
       </div>
       <h3 class="live-prompt">${escapeHtml(question.prompt)}</h3>
+      <p class="form-note"><strong>${liveTypeLabel(question.kind, question.pick_count)}</strong></p>
+      ${question.kind === "open" && reveal ? `
+        <p>${question.accepted_answers.length ? `Respuesta esperada: <strong>${escapeHtml(question.accepted_answers.join(" / "))}</strong>` : "Pregunta sin puntaje."}</p>
+        <ul>${data.text_answers.map((a) => `<li>${escapeHtml(a.text)}${a.is_correct ? " ✓" : ""}</li>`).join("")}</ul>` : ""}
       <div class="live-options ${reveal ? "is-reveal" : ""}">
-        ${question.options.map((option, index) => {
-          const correct = reveal && index === question.correct_option;
+        ${(question.options || []).map((option, index) => {
+          const correct = reveal && question.correct_options.includes(index);
           const count = data.distribution?.[index] ?? 0;
           const width = total ? Math.round((count / total) * 100) : 0;
           return `
@@ -480,23 +493,33 @@ function renderStudentLive() {
     return;
   }
   if (data.phase === "question" && !data.answered) {
-    panel.innerHTML = `${header}
-      <div class="student-live-question">
-        <span class="live-timer" id="live-student-timer">${liveRemainingSeconds(data, live.fetchedAt)}</span>
-        <p class="student-live-instruction">Observa la pantalla del aula y elige el color de la alternativa correcta.</p>
-      </div>
+    if (live.questionId !== data.question.id) {
+      Object.assign(live, { questionId: data.question.id, picks: [], text: "" });
+    }
+    const multi = data.pick_count > 1;
+    const body = data.kind === "open" ? `
+      <input class="field" id="live-open-answer" maxlength="2000" autocomplete="off" placeholder="Escribe tu respuesta" value="${escapeHtml(live.text)}" />
+      <button class="button button-add button-full" type="button" data-live-send ${live.sending ? "disabled" : ""}>Enviar</button>` : `
       <div class="student-live-options">
         ${LIVE_COLOR_NAMES.slice(0, data.option_count || 0).map((color, index) => `
           <button class="live-answer ${LIVE_COLORS[index]}" type="button" data-live-answer="${index}"
-            aria-label="${color}" title="${color}" ${live.sending ? "disabled" : ""}></button>`).join("")}
-      </div>`;
+            style="color:#fff;font-size:2.5rem" aria-pressed="${live.picks.includes(index)}"
+            aria-label="${color}" title="${color}" ${live.sending ? "disabled" : ""}>${live.picks.includes(index) ? "✓" : ""}</button>`).join("")}
+      </div>
+      ${multi ? `<button class="button button-add button-full" type="button" data-live-send
+        ${live.sending || live.picks.length !== data.pick_count ? "disabled" : ""}>Enviar (${live.picks.length}/${data.pick_count})</button>` : ""}`;
+    panel.innerHTML = `${header}
+      <div class="student-live-question">
+        <span class="live-timer" id="live-student-timer">${liveRemainingSeconds(data, live.fetchedAt)}</span>
+        <p class="student-live-instruction">${liveTypeLabel(data.kind, data.pick_count)}. Mira la pregunta en la pantalla del aula${data.kind === "open" ? "." : multi ? ` y marca ${data.pick_count} colores.` : " y elige el color correcto."}</p>
+      </div>${body}`;
     return;
   }
   if (data.phase === "question") {
     panel.innerHTML = `${header}
       <div class="student-live-wait">
         <strong>Respuesta enviada</strong>
-        <p>Elegiste <b>${liveOptionLabel(data.selected_option)}</b>. Espera a que se cierre la pregunta.</p>
+        <p>${data.answer_text ? "Escribiste" : "Elegiste"} <b>${escapeHtml(data.answer_text || liveColorList(data.selected_options))}</b>. Espera a que se cierre la pregunta.</p>
         <span class="live-timer" id="live-student-timer">${liveRemainingSeconds(data, live.fetchedAt)}</span>
       </div>`;
     return;
@@ -504,9 +527,11 @@ function renderStudentLive() {
   if (data.phase === "reveal") {
     const result = !data.answered
       ? '<div class="student-live-result is-missed"><strong>Sin respuesta</strong><p>Se acabó el tiempo.</p></div>'
-      : data.is_correct
+      : data.is_correct === null
+        ? '<div class="student-live-result is-missed"><strong>Respuesta registrada</strong><p>Esta pregunta no puntúa.</p></div>'
+        : data.is_correct
         ? `<div class="student-live-result is-right"><strong>¡Correcto!</strong><p>+${data.points} puntos</p></div>`
-        : `<div class="student-live-result is-wrong"><strong>Incorrecto</strong><p>La respuesta era ${liveOptionLabel(data.correct_option)}.</p></div>`;
+        : `<div class="student-live-result is-wrong"><strong>Incorrecto</strong><p>La respuesta era ${escapeHtml(data.kind === "open" ? data.accepted_answers.join(" / ") : liveColorList(data.correct_options))}.</p></div>`;
     panel.innerHTML = `${header}${result}
       <p class="student-live-score">Total: <strong>${data.total_points ?? 0} pts</strong> · Puesto ${data.rank ?? "—"} de ${data.participant_count}</p>`;
     return;
@@ -525,7 +550,8 @@ async function fetchLiveStudent() {
     const data = await api(`/student/quick-activities/${live.activityId}/live`);
     if (liveState.student !== live) return;
     const changed = !live.data || live.data.phase !== data.phase || live.data.position !== data.position
-      || live.data.answered !== data.answered || live.data.participant_count !== data.participant_count;
+      || live.data.answered !== data.answered
+      || (data.phase !== "question" && live.data.participant_count !== data.participant_count);
     const phaseChanged = !live.data || live.data.phase !== data.phase || live.data.position !== data.position;
     live.data = data;
     live.fetchedAt = Date.now();
@@ -566,17 +592,31 @@ $("#student-live")?.addEventListener("click", async (event) => {
     $("#student-join-code").value = "";
     return;
   }
-  const button = event.target.closest("[data-live-answer]");
+  const button = event.target.closest("[data-live-answer], [data-live-send]");
   if (!button || !live?.data?.question || live.sending) return;
-  const selected = Number(button.dataset.liveAnswer);
+  let answer;
+  if (live.data.kind === "open") {
+    if (!live.text.trim()) return;
+    answer = { answer_text: live.text.trim() };
+  } else if (button.dataset.liveAnswer !== undefined) {
+    const index = Number(button.dataset.liveAnswer);
+    if (live.data.pick_count > 1) {
+      live.picks = live.picks.includes(index) ? live.picks.filter((i) => i !== index) : [...live.picks, index];
+      renderStudentLive();
+      return;
+    }
+    answer = { selected_options: [index] };
+  } else {
+    answer = { selected_options: live.picks };
+  }
   live.sending = true;
   renderStudentLive();
   try {
     await api(`/student/quick-activities/${live.activityId}/live/answers`, {
       method: "POST",
-      body: JSON.stringify({ question_id: live.data.question.id, selected_option: selected }),
+      body: JSON.stringify({ question_id: live.data.question.id, ...answer }),
     });
-    live.data = { ...live.data, answered: true, selected_option: selected };
+    live.data = { ...live.data, answered: true, ...answer };
   } catch (error) {
     setJoinStatus(error.message, true);
   } finally {
@@ -584,4 +624,8 @@ $("#student-live")?.addEventListener("click", async (event) => {
     renderStudentLive();
     fetchLiveStudent();
   }
+});
+
+$("#student-live")?.addEventListener("input", (event) => {
+  if (event.target.id === "live-open-answer" && liveState.student) liveState.student.text = event.target.value;
 });

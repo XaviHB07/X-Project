@@ -814,6 +814,10 @@ class ParticipationResponse(BaseModel):
     voided: bool = False
 
 
+class ParticipationCommentRequest(BaseModel):
+    comment: Optional[str] = Field(None, max_length=1000)
+
+
 class ParticipationVoidedRequest(BaseModel):
     voided: bool
 
@@ -1036,6 +1040,8 @@ class QuickQuestionRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1000)
     options: Optional[List[str]] = Field(None, max_length=6)
     correct_option: Optional[int] = Field(None, ge=0)
+    correct_options: Optional[List[int]] = Field(None, max_length=6)
+    accepted_answers: Optional[List[str]] = Field(None, max_length=10)
 
 
 class QuickActivityCreateRequest(BaseModel):
@@ -1060,6 +1066,8 @@ class QuickQuestionResponse(BaseModel):
     prompt: str
     options: Optional[List[str]] = None
     correct_option: Optional[int] = None
+    correct_options: List[int] = Field(default_factory=list)
+    accepted_answers: List[str] = Field(default_factory=list)
 
 
 class QuickActivityResponse(BaseModel):
@@ -1088,6 +1096,7 @@ class QuickAnswerResponse(BaseModel):
     question_id: int
     answer_text: Optional[str] = None
     selected_option: Optional[int] = None
+    selected_options: List[int] = Field(default_factory=list)
     is_correct: Optional[bool] = None
     points: Optional[int] = None
     response_ms: Optional[int] = None
@@ -1180,6 +1189,10 @@ class LiveQuestionResponse(BaseModel):
     prompt: str
     options: Optional[List[str]] = None
     correct_option: Optional[int] = None
+    correct_options: List[int] = Field(default_factory=list)
+    accepted_answers: List[str] = Field(default_factory=list)
+    kind: Literal["choice", "open"] = "choice"
+    pick_count: int = 1
 
 
 class LiveStudentQuestionResponse(BaseModel):
@@ -1274,6 +1287,7 @@ class LiveTeacherStateResponse(BaseModel):
     answered_count: int
     # Respuestas por alternativa; solo al cerrar la pregunta.
     distribution: Optional[List[int]] = None
+    text_answers: List[dict] = Field(default_factory=list)
     leaderboard: List[LiveRankingRow]
     result_email_status: Optional[Literal[
         "disabled", "already_sent", "sent", "partial_failure", "failed", "no_recipients"
@@ -1298,6 +1312,12 @@ class LiveStudentStateResponse(BaseModel):
     answered: bool
     selected_option: Optional[int] = None
     correct_option: Optional[int] = None
+    correct_options: List[int] = Field(default_factory=list)
+    accepted_answers: List[str] = Field(default_factory=list)
+    kind: Optional[Literal["choice", "open"]] = None
+    pick_count: Optional[int] = None
+    selected_options: List[int] = Field(default_factory=list)
+    answer_text: Optional[str] = None
     is_correct: Optional[bool] = None
     points: Optional[int] = None
     total_points: Optional[int] = None
@@ -1309,12 +1329,16 @@ class LiveStudentStateResponse(BaseModel):
 
 class LiveAnswerRequest(BaseModel):
     question_id: int
-    selected_option: int = Field(..., ge=0, le=3)
+    selected_option: Optional[int] = Field(None, ge=0, le=3)
+    selected_options: Optional[List[int]] = Field(None, max_length=4)
+    answer_text: Optional[str] = Field(None, max_length=2000)
 
 
 class LiveAnswerResponse(BaseModel):
     question_id: int
-    selected_option: int
+    selected_option: Optional[int] = None
+    selected_options: List[int] = Field(default_factory=list)
+    answer_text: Optional[str] = None
 
 
 # --------------------------------------------------------------------------
@@ -1326,6 +1350,7 @@ class QuickOpenAnswerResponse(BaseModel):
     student_name: str
     student_code: str
     answer_text: str
+    is_correct: Optional[bool] = None
 
 
 class QuickQuestionResultResponse(BaseModel):
@@ -1335,6 +1360,8 @@ class QuickQuestionResultResponse(BaseModel):
     kind: Literal["choice", "open"]
     options: Optional[List[str]] = None
     correct_option: Optional[int] = None
+    correct_options: List[int] = Field(default_factory=list)
+    accepted_answers: List[str] = Field(default_factory=list)
     answered_count: int
     distribution: Optional[List[int]] = None
     correct_count: Optional[int] = None

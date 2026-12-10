@@ -1262,6 +1262,26 @@ class SqlAlchemyParticipationRepository(ParticipationRepository):
         self._session.flush()
         return self._to_participation(participation, student)
 
+    def set_comment(
+        self, course_id: int, participation_id: int, comment: Optional[str]
+    ) -> Optional[StudentParticipation]:
+        row = self._session.execute(
+            select(StudentParticipationORM, StudentORM)
+            .join(StudentORM, StudentORM.id == StudentParticipationORM.student_id)
+            .join(DecisionRunORM, DecisionRunORM.id == StudentParticipationORM.decision_run_id)
+            .join(ClassSessionORM, ClassSessionORM.id == DecisionRunORM.class_session_id)
+            .where(
+                StudentParticipationORM.id == participation_id,
+                ClassSessionORM.course_id == course_id,
+            )
+        ).first()
+        if row is None:
+            return None
+        participation, student = row
+        participation.comment = comment
+        self._session.flush()
+        return self._to_participation(participation, student)
+
     def set_voided(
         self, course_id: int, participation_id: int, voided: bool
     ) -> Optional[StudentParticipation]:

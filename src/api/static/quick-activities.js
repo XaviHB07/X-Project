@@ -87,7 +87,7 @@ function qrUrl(activity) {
 // --------------------------------------------------------------------------
 
 function newQuestionDraft() {
-  return { prompt: "", type: "choice", options: "", correct: "" };
+  return { prompt: "", type: "choice", options: "", correct: [], accepted: "" };
 }
 
 function resetQuickActivities(reloadIfVisible = false) {
@@ -111,11 +111,20 @@ function resetQuickActivities(reloadIfVisible = false) {
   if (reloadIfVisible && state.courseView === "quick" && state.course) loadQuickActivities();
 }
 
+function draftOptions(draft) {
+  return draft.options.split("\n").map((option) => option.trim()).filter(Boolean);
+}
+
+function correctBoxes(draft) {
+  return draftOptions(draft).map((option, i) => `
+    <label class="student-option"><input type="checkbox" data-draft-correct="${i}" ${draft.correct.includes(i) ? "checked" : ""} />
+      <span><b>${OPTION_LETTERS[i] || i + 1}.</b> ${escapeHtml(option)}</span></label>`).join("");
+}
+
 function renderQuestionDrafts() {
   const list = $("#quick-question-list");
   if (!list) return;
   list.innerHTML = quickState.drafts.map((draft, index) => {
-    const options = draft.options.split("\n").map((option) => option.trim()).filter(Boolean);
     return `
     <fieldset class="quick-question" data-draft-index="${index}">
       <legend>Pregunta ${index + 1}</legend>
@@ -124,24 +133,20 @@ function renderQuestionDrafts() {
         placeholder="Escribe la pregunta" required>${escapeHtml(draft.prompt)}</textarea>
       <div class="quick-question-row">
         <label class="form-label" for="quick-type-${index}">Tipo</label>
-        <select class="field" id="quick-type-${index}" data-draft-field="type" ${quickState.mode === "live" ? "disabled" : ""}>
-          <option value="open" ${draft.type === "open" ? "selected" : ""}>Respuesta abierta</option>
+        <select class="field" id="quick-type-${index}" data-draft-field="type">
+          <option value="open" ${draft.type === "open" ? "selected" : ""}>En blanco (respuesta abierta)</option>
           <option value="choice" ${draft.type === "choice" ? "selected" : ""}>Opción múltiple</option>
         </select>
         <button class="button button-quiet button-danger" type="button" data-remove-draft="${index}"
           ${quickState.drafts.length === 1 ? "disabled" : ""}>Quitar</button>
       </div>
       ${draft.type === "choice" ? `
-        <label class="form-label" for="quick-options-${index}">Alternativas (una por línea, de 2 a 6)</label>
-        <textarea class="field" id="quick-options-${index}" data-draft-field="options" rows="3">${escapeHtml(draft.options)}</textarea>
-        <label class="form-label" for="quick-correct-${index}">Alternativa correcta ${quickState.mode === "live" ? "" : '<span class="optional">OPCIONAL</span>'}</label>
-        <select class="field" id="quick-correct-${index}" data-draft-field="correct">
-          <option value="">${quickState.mode === "live" ? "Elige la correcta" : "Sin respuesta correcta"}</option>
-          ${options.map((option, optionIndex) => `
-            <option value="${optionIndex}" ${String(optionIndex) === String(draft.correct) ? "selected" : ""}>
-              ${OPTION_LETTERS[optionIndex] || optionIndex + 1}. ${escapeHtml(option)}
-            </option>`).join("")}
-        </select>` : ""}
+        <label class="form-label" for="quick-options-${index}">Alternativas (una por línea, de 2 a 4)</label>
+        <textarea class="field" id="quick-options-${index}" data-draft-field="options" rows="4">${escapeHtml(draft.options)}</textarea>
+        <span class="form-label">Marca las correctas (1, 2, 3 o 4)</span>
+        <div data-correct-box>${correctBoxes(draft)}</div>` : `
+        <label class="form-label" for="quick-accepted-${index}">Respuestas que puntúan (una por línea) <span class="optional">OPCIONAL</span></label>
+        <textarea class="field" id="quick-accepted-${index}" data-draft-field="accepted" rows="2">${escapeHtml(draft.accepted)}</textarea>`}
     </fieldset>`;
   }).join("");
   $("#quick-add-question").disabled = quickState.drafts.length >= 20;
@@ -289,7 +294,7 @@ function renderResultsHtml(data) {
         <div class="quick-result-options">
           ${question.options.map((option, index) => {
             const count = question.distribution?.[index] ?? 0;
-            const correct = index === question.correct_option;
+            const correct = question.correct_options.includes(index);
             return `
             <div class="quick-result-option ${correct ? "is-correct" : ""}">
               <span class="quick-result-option-label">${OPTION_LETTERS[index]}. ${escapeHtml(option)}${correct ? " ✓" : ""}</span>
@@ -303,9 +308,9 @@ function renderResultsHtml(data) {
     }
     return `<li class="quick-result-question">${header}
       <details class="quick-open-answers" ${question.open_answers.length <= 5 ? "open" : ""}>
-        <summary>${question.open_answers.length} respuesta${question.open_answers.length === 1 ? "" : "s"} abierta${question.open_answers.length === 1 ? "" : "s"} · se leen y califican aparte</summary>
+        <summary>${question.open_answers.length} respuesta${question.open_answers.length === 1 ? "" : "s"} abierta${question.open_answers.length === 1 ? "" : "s"}</summary>
         <ul>${question.open_answers.map((answer) => `
-          <li><strong>${escapeHtml(answer.student_name)}</strong> <small>${escapeHtml(answer.student_code)}</small><p>${escapeHtml(answer.answer_text)}</p></li>`).join("")}
+          <li><strong>${escapeHtml(answer.student_name)}</strong> <small>${escapeHtml(answer.student_code)}</small><p>${escapeHtml(answer.answer_text)}${answer.is_correct === true ? " ✓" : answer.is_correct === false ? " ✗" : ""}</p></li>`).join("")}
         </ul>
       </details>
     </li>`;
@@ -359,8 +364,7 @@ function renderQuickResponses() {
   const answerCell = (question, answer) => {
     if (!answer) return '<td class="quick-answer is-empty">—</td>';
     if (question.options) {
-      const letter = OPTION_LETTERS[answer.selected_option] || answer.selected_option + 1;
-      const text = `${letter}. ${question.options[answer.selected_option] ?? ""}`;
+      const text = answer.selected_options.map((i) => `${OPTION_LETTERS[i]}. ${question.options[i] ?? ""}`).join(" · ");
       const mark = answer.is_correct === true ? " ✓" : answer.is_correct === false ? " ✗" : "";
       const tone = answer.is_correct === true ? "is-correct" : answer.is_correct === false ? "is-wrong" : "";
       return `<td class="quick-answer ${tone}">${escapeHtml(text)}${mark}</td>`;
@@ -448,19 +452,15 @@ function collectQuestionPayload() {
   return quickState.drafts.map((draft, index) => {
     const prompt = draft.prompt.trim();
     if (!prompt) throw new Error(`La pregunta ${index + 1} está vacía.`);
-    if (draft.type !== "choice") return { prompt };
-    const options = draft.options.split("\n").map((option) => option.trim()).filter(Boolean);
-    if (options.length < 2 || options.length > 6) {
-      throw new Error(`La pregunta ${index + 1} debe tener entre 2 y 6 alternativas.`);
+    if (draft.type !== "choice") {
+      return { prompt, accepted_answers: draft.accepted.split("\n").map((a) => a.trim()).filter(Boolean) };
     }
-    if (quickState.mode === "live" && draft.correct === "") {
-      throw new Error(`Marca la alternativa correcta de la pregunta ${index + 1}: en vivo se puntúa al instante.`);
+    const options = draftOptions(draft);
+    if (options.length < 2 || options.length > 4) {
+      throw new Error(`La pregunta ${index + 1} debe tener entre 2 y 4 alternativas.`);
     }
-    return {
-      prompt,
-      options,
-      correct_option: draft.correct === "" ? null : Number(draft.correct),
-    };
+    if (!draft.correct.length) throw new Error(`Marca al menos una correcta en la pregunta ${index + 1}.`);
+    return { prompt, options, correct_options: draft.correct };
   });
 }
 
@@ -471,21 +471,20 @@ $("#quick-question-list")?.addEventListener("input", (event) => {
   const draft = quickState.drafts[Number(container.dataset.draftIndex)];
   draft[field] = event.target.value;
   if (field === "options") {
-    // Las alternativas cambian la lista de "correcta" sin perder el foco.
-    const select = container.querySelector('[data-draft-field="correct"]');
-    const options = draft.options.split("\n").map((option) => option.trim()).filter(Boolean);
-    if (Number(draft.correct) >= options.length) draft.correct = "";
-    if (select) {
-      select.innerHTML = `<option value="">Sin respuesta correcta</option>${options.map((option, optionIndex) => `
-        <option value="${optionIndex}" ${String(optionIndex) === String(draft.correct) ? "selected" : ""}>
-          ${OPTION_LETTERS[optionIndex] || optionIndex + 1}. ${escapeHtml(option)}</option>`).join("")}`;
-    }
+    draft.correct = draft.correct.filter((i) => i < draftOptions(draft).length);
+    container.querySelector("[data-correct-box]").innerHTML = correctBoxes(draft);
   }
 });
 
 $("#quick-question-list")?.addEventListener("change", (event) => {
   const field = event.target.dataset.draftField;
   const container = event.target.closest("[data-draft-index]");
+  if (container && event.target.dataset.draftCorrect !== undefined) {
+    quickState.drafts[Number(container.dataset.draftIndex)].correct = [
+      ...container.querySelectorAll("[data-draft-correct]:checked"),
+    ].map((box) => Number(box.dataset.draftCorrect));
+    return;
+  }
   if (!field || !container) return;
   quickState.drafts[Number(container.dataset.draftIndex)][field] = event.target.value;
   if (field === "type") renderQuestionDrafts();

@@ -1391,6 +1391,12 @@ class TestStudentAccountsAndPortal:
         )
         assert updated_request.status_code == 200
         assert updated_request.json()["status"] == "in_review"
+        edited = client.patch(
+            f"/courses/{course_id}/participations/{own_participation_id}/comment",
+            json={"comment": "  Comentario corregido  "},
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["comment"] == "Comentario corregido"
         voided = client.patch(
             f"/courses/{course_id}/participations/{own_participation_id}/void",
             json={"voided": True},

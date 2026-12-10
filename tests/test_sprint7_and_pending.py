@@ -1060,10 +1060,11 @@ class TestQrYQuizEnVivo:
         _, course = _teacher_course(client)
         response = client.post(
             f"/courses/{course['id']}/quick-activities",
-            json={"title": "X", "mode": "live", "questions": QUESTIONS},
+            json={"title": "X", "mode": "live",
+                  "questions": [{"prompt": "Elige", "options": ["A", "B"]}]},
         )
         assert response.status_code == 422
-        assert "opción múltiple" in response.json()["detail"]
+        assert "alternativa correcta" in response.json()["detail"]
 
         too_many_colors = client.post(
             f"/courses/{course['id']}/quick-activities",
@@ -1080,6 +1081,32 @@ class TestQrYQuizEnVivo:
         )
         assert too_many_colors.status_code == 422
         assert "cuatro alternativas" in too_many_colors.json()["detail"]
+
+    def test_live_blank_and_multiple_correct(self, client: TestClient):
+        _, course = _teacher_course(client, code="TIPOS", name="Tipos")
+        _enroll_and_login_student(client, course["id"], "TIP001", "Ana Tipos")
+        _login_as_teacher(client)
+        root = f"/courses/{course['id']}/quick-activities"
+        quiz = client.post(root, json={"title": "T", "mode": "live", "questions": [
+            {"prompt": "Capital", "accepted_answers": ["Bogotá"]},
+            {"prompt": "Pares", "options": ["1", "2", "3", "4"], "correct_options": [1, 3]},
+        ]}).json()
+        quiz = client.post(f"{root}/{quiz['id']}/publish", json={"duration_minutes": 10}).json()
+        _login_student(client, "TIP001")
+        client.post("/student/quick-activities/join", json={"code": quiz["join_code"]})
+        mine = f"/student/quick-activities/{quiz['id']}/live"
+        for answer, kind in (({"answer_text": " bogota. "}, "open"), ({"selected_options": [3, 1]}, "choice")):
+            _login_as_teacher(client)
+            question = client.post(f"{root}/{quiz['id']}/live/advance").json()["question"]
+            _login_student(client, "TIP001")
+            state = client.get(mine).json()
+            assert state["kind"] == kind and "prompt" not in state["question"]
+            sent = client.post(f"{mine}/answers", json={"question_id": question["id"], **answer})
+            assert sent.status_code == 201, sent.text
+            _login_as_teacher(client)
+            client.post(f"{root}/{quiz['id']}/live/advance")
+            _login_student(client, "TIP001")
+            assert client.get(mine).json()["is_correct"] is True
 
     def test_finale_is_synchronized_and_emails_entire_active_roster(self, client: TestClient):
         clock = _Clock()

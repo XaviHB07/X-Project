@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -121,6 +122,29 @@ def normalize_join_code(code: str) -> str:
     return "".join(character for character in (code or "").upper() if character.isalnum())
 
 
+def normalize_answer(text: str) -> str:
+    """Compara sin mayúsculas, tildes, espacios extra ni punto final (la ñ se respeta)."""
+    value = unicodedata.normalize("NFC", text or "").casefold().replace("ñ", "\0")
+    value = "".join(c for c in unicodedata.normalize("NFKD", value) if not unicodedata.combining(c))
+    return " ".join(value.split()).rstrip(".").replace("\0", "ñ")
+
+
+def correct_set(question) -> List[int]:
+    if question.correct_options:
+        return list(question.correct_options)
+    return [] if question.correct_option is None else [question.correct_option]
+
+
+def selected_set(answer) -> List[int]:
+    if answer.selected_options:
+        return list(answer.selected_options)
+    return [] if answer.selected_option is None else [answer.selected_option]
+
+
+def is_scored(question) -> bool:
+    return bool(correct_set(question) if question.options else question.accepted_answers)
+
+
 class QuickActivityService:
     def __init__(
         self,
@@ -152,13 +176,14 @@ class QuickActivityService:
             raise InvalidQuickActivityError("Modo de actividad no válido.")
         cleaned_questions = self._clean_questions(questions)
         if mode == MODE_LIVE:
-            # En vivo se puntúa al instante: todas las preguntas son de opción
-            # múltiple y con alternativa correcta.
+            # Opción múltiple exige al menos una correcta; la respuesta en
+            # blanco (sin alternativas) puntúa solo si hay respuestas aceptadas.
             for number, question in enumerate(cleaned_questions, start=1):
-                if not question["options"] or question["correct_option"] is None:
+                if not question["options"]:
+                    continue
+                if question["correct_option"] is None:
                     raise InvalidQuickActivityError(
-                        f"En el quiz en vivo la pregunta {number} debe ser de opción "
-                        "múltiple y tener marcada la alternativa correcta."
+                        f"Marca al menos una alternativa correcta en la pregunta {number}."
                     )
                 if len(question["options"]) > 4:
                     raise InvalidQuickActivityError(
@@ -173,6 +198,8 @@ class QuickActivityService:
                 )
             allow_multiple_responses = False
         else:
+            if any(q["correct_options"] for q in cleaned_questions):
+                raise InvalidQuickActivityError("Varias correctas solo se admite en vivo.")
             question_seconds = None
         with self._session_factory() as session:
             course = session.get(CourseORM, course_id)
@@ -204,6 +231,8 @@ class QuickActivityService:
                     prompt=question["prompt"],
                     options=question["options"],
                     correct_option=question["correct_option"],
+                    correct_options=question["correct_options"],
+                    accepted_answers=question["accepted_answers"],
                 )
                 for index, question in enumerate(cleaned_questions, start=1)
             ]
@@ -359,7 +388,7 @@ class QuickActivityService:
             for row in rows:
                 latest[row.student_id] = row  # queda el intento más alto
             participants = list(latest.values())
-            scored = [q for q in activity.questions if q.options and q.correct_option is not None]
+            scored = [q for q in activity.questions if is_scored(q)]
             scored_ids = {q.id for q in scored}
 
             questions = []
@@ -377,6 +406,8 @@ class QuickActivityService:
                     "kind": "choice" if question.options else "open",
                     "options": question.options,
                     "correct_option": question.correct_option,
+                    "correct_options": correct_set(question),
+                    "accepted_answers": question.accepted_answers or [],
                     "answered_count": len(answers),
                     "distribution": None,
                     "correct_count": None,
@@ -386,26 +417,28 @@ class QuickActivityService:
                 if question.options:
                     distribution = [0] * len(question.options)
                     for _, answer in answers:
-                        if answer.selected_option is not None and answer.selected_option < len(distribution):
-                            distribution[answer.selected_option] += 1
+                        for pick in selected_set(answer):
+                            if pick < len(distribution):
+                                distribution[pick] += 1
                     item["distribution"] = distribution
-                    if question.id in scored_ids:
-                        correct = distribution[question.correct_option]
-                        item["correct_count"] = correct
-                        item["correct_rate"] = (
-                            round(correct / len(participants), 4) if participants else None
-                        )
                 else:
                     item["open_answers"] = [
                         {
                             "student_name": row.student.display_name,
                             "student_code": row.student.external_ref,
                             "answer_text": answer.answer_text or "",
+                            "is_correct": answer.is_correct,
                         }
                         for row, answer in sorted(
                             answers, key=lambda pair: pair[0].student.display_name
                         )
                     ]
+                if question.id in scored_ids:
+                    correct = sum(1 for _, answer in answers if answer.is_correct)
+                    item["correct_count"] = correct
+                    item["correct_rate"] = (
+                        round(correct / len(participants), 4) if participants else None
+                    )
                 questions.append(item)
 
             students = []
@@ -450,7 +483,7 @@ class QuickActivityService:
                 "respondent_count": len(participants),
                 "participation_rate": round(len(participants) / enrolled, 4) if enrolled else None,
                 "scored_question_count": len(scored),
-                "open_question_count": sum(1 for q in activity.questions if not q.options),
+                "open_question_count": sum(1 for q in activity.questions if not is_scored(q)),
                 "group_score": group_score,
                 "comprehension_level": level,
                 "hardest_question_position": hardest["position"] if hardest else None,
@@ -780,6 +813,12 @@ class QuickActivityService:
                 },
                 "option_count": len(question.options or []) if question is not None else None,
                 "answered": mine is not None,
+                "kind": None if question is None else "choice" if question.options else "open",
+                "pick_count": len(correct_set(question)) if question is not None else None,
+                "selected_options": selected_set(mine) if mine else [],
+                "answer_text": mine.answer_text if mine else None,
+                "correct_options": correct_set(question) if (question and reveal) else [],
+                "accepted_answers": (question.accepted_answers or []) if (question and reveal) else [],
                 "selected_option": mine.selected_option if mine else None,
                 # La respuesta correcta y el puntaje solo se muestran al cerrar
                 # la pregunta, para que no circulen mientras otros responden.
@@ -1131,7 +1170,10 @@ class QuickActivityService:
         return hashlib.sha256(f"{scope}:{student_id}".encode()).digest()
 
     def live_answer(
-        self, student_user_id: int, activity_id: int, question_id: int, selected_option: int
+        self, student_user_id: int, activity_id: int, question_id: int,
+        selected_option: Optional[int] = None,
+        selected_options: Optional[Sequence[int]] = None,
+        answer_text: Optional[str] = None,
     ) -> dict:
         """Registra la respuesta a la pregunta en curso (una por pregunta)."""
         with self._session_factory() as session:
@@ -1144,18 +1186,36 @@ class QuickActivityService:
                 raise QuickActivityStateError("Esa pregunta ya se cerró.")
             if any(answer.question_id == question.id for answer in response.answers):
                 raise AlreadyRespondedError("Ya respondiste esta pregunta.")
-            if selected_option is None or not 0 <= int(selected_option) < len(question.options):
-                raise InvalidQuickActivityError("Elige una alternativa válida.")
+            picks: List[int] = []
+            text = None
+            if question.options:
+                picks = sorted(set(selected_options or (
+                    [] if selected_option is None else [selected_option])))
+                if not picks or not all(0 <= p < len(question.options) for p in picks):
+                    raise InvalidQuickActivityError("Elige una alternativa válida.")
+                expected = correct_set(question)
+                if len(picks) != len(expected):
+                    raise InvalidQuickActivityError(
+                        f"Marca exactamente {len(expected)} alternativa(s).")
+                correct = picks == sorted(expected)  # todo o nada
+            else:
+                text = (answer_text or "").strip()
+                if not text or len(text) > MAX_ANSWER_LENGTH:
+                    raise InvalidQuickActivityError("Escribe una respuesta válida.")
+                accepted = question.accepted_answers or []
+                correct = (normalize_answer(text) in map(normalize_answer, accepted)
+                           if accepted else None)
             limit_ms = (activity.question_seconds or DEFAULT_QUESTION_SECONDS) * 1000
             elapsed_ms = max(0, limit_ms - self._remaining_ms(activity))
             if elapsed_ms >= limit_ms:
                 raise QuickActivityStateError("Se acabó el tiempo de esta pregunta.")
-            correct = int(selected_option) == question.correct_option
             points = round(MAX_POINTS * (1 - (elapsed_ms / limit_ms) / 2)) if correct else 0
             session.add(QuickActivityAnswerORM(
                 response_id=response.id,
                 question_id=question.id,
-                selected_option=int(selected_option),
+                selected_option=picks[0] if picks else None,
+                selected_options=picks or None,
+                answer_text=text,
                 is_correct=correct,
                 points=points,
                 response_ms=elapsed_ms,
@@ -1166,7 +1226,12 @@ class QuickActivityService:
             except IntegrityError as exc:
                 session.rollback()
                 raise AlreadyRespondedError("Ya respondiste esta pregunta.") from exc
-            return {"question_id": question.id, "selected_option": int(selected_option)}
+            return {
+                "question_id": question.id,
+                "selected_option": picks[0] if picks else None,
+                "selected_options": picks,
+                "answer_text": text,
+            }
 
     def _live_participant(self, session: Session, student_user_id: int, activity_id: int):
         activity = session.execute(
@@ -1215,7 +1280,7 @@ class QuickActivityService:
                 "student_code": row.student.external_ref,
                 "points": sum(answer.points or 0 for answer in row.answers),
                 "correct": sum(1 for answer in row.answers if answer.is_correct),
-                "incorrect": sum(1 for answer in row.answers if not answer.is_correct),
+                "incorrect": sum(1 for answer in row.answers if answer.is_correct is False),
                 "unanswered": max(0, len(activity.questions) - len(row.answers)),
                 "time_ms": sum(answer.response_ms or 0 for answer in row.answers if answer.is_correct),
             })
@@ -1249,8 +1314,9 @@ class QuickActivityService:
         if question is not None and reveal:
             distribution = [0] * len(question.options or [])
             for answer in answers:
-                if answer.selected_option is not None and answer.selected_option < len(distribution):
-                    distribution[answer.selected_option] += 1
+                for pick in selected_set(answer):
+                    if pick < len(distribution):
+                        distribution[pick] += 1
         return {
             "activity": self._teacher_view(session, activity),
             "phase": phase,
@@ -1270,7 +1336,16 @@ class QuickActivityService:
                 "prompt": question.prompt,
                 "options": question.options,
                 "correct_option": question.correct_option if reveal else None,
+                "correct_options": correct_set(question) if reveal else [],
+                "accepted_answers": (question.accepted_answers or []) if reveal else [],
+                "kind": "choice" if question.options else "open",
+                "pick_count": len(correct_set(question)),
             },
+            # Sin nombres: esta pantalla se proyecta.
+            "text_answers": [
+                {"text": a.answer_text, "is_correct": a.is_correct}
+                for a in answers if reveal and a.answer_text
+            ],
             "answered_count": len(answers),
             "distribution": distribution,
             "leaderboard": (
@@ -1359,10 +1434,21 @@ class QuickActivityService:
                         f"La alternativa correcta de la pregunta {number} no existe."
                     )
                 correct = int(correct)
+            many = sorted({int(i) for i in question.get("correct_options") or []})
+            if many:
+                if not options or not all(0 <= i < len(options) for i in many):
+                    raise InvalidQuickActivityError(
+                        f"Una alternativa correcta de la pregunta {number} no existe."
+                    )
+                correct = many[0]
+            accepted = [" ".join(str(a).split()) for a in question.get("accepted_answers") or []]
+            accepted = [a for a in accepted if a]
             cleaned.append({
                 "prompt": prompt,
                 "options": options or None,
                 "correct_option": correct,
+                "correct_options": many if len(many) > 1 else None,
+                "accepted_answers": (accepted or None) if not options else None,
             })
         return cleaned
 
@@ -1484,6 +1570,8 @@ class QuickActivityService:
                     "prompt": question.prompt,
                     "options": question.options,
                     "correct_option": question.correct_option,
+                    "correct_options": correct_set(question),
+                    "accepted_answers": question.accepted_answers or [],
                 }
                 for question in activity.questions
             ],
@@ -1522,6 +1610,7 @@ class QuickActivityService:
             "question_id": answer.question_id,
             "answer_text": answer.answer_text,
             "selected_option": answer.selected_option,
+            "selected_options": selected_set(answer),
             "is_correct": answer.is_correct,
             "points": answer.points,
             "response_ms": answer.response_ms,

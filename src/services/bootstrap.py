@@ -152,6 +152,9 @@ _ADDED_COLUMNS = [
     ("quick_activity_answers", "points", "INTEGER"),
     ("quick_activity_answers", "response_ms", "INTEGER"),
     ("quick_activity_answers", "answered_at", "TIMESTAMP WITH TIME ZONE"),
+    ("quick_activity_questions", "correct_options", "JSON"),
+    ("quick_activity_questions", "accepted_answers", "JSON"),
+    ("quick_activity_answers", "selected_options", "JSON"),
     # HU-A8 (Sprint 5): apellidos y nombres del docente por separado.
     ("users", "last_names", "VARCHAR(255)"),
     ("users", "first_names", "VARCHAR(255)"),

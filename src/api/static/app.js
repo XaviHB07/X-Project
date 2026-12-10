@@ -2176,7 +2176,7 @@ async function loadParticipationHistory() {
           <input type="checkbox" data-participation-visibility="${record.id}" ${record.grade_visible ? "checked" : ""} ${record.voided ? "disabled" : ""} />
           <span>${record.voided ? "Anulada" : record.grade_visible ? "Publicada" : "Oculta"}</span>
         </label></td>
-        <td class="participation-note">${escapeHtml(record.comment || "—")}</td>
+        <td class="participation-note">${commentCell("participation", record.id, record.comment)}</td>
         <td>${escapeHtml(formatDate(record.created_at))}</td>
         <td><span class="attendance-badge ${record.present ? "is-present" : "is-absent"}">${record.present ? "Presente" : "Ausente"}</span></td>
         <td><button class="button button-quiet" type="button" data-void-participation="${record.id}" data-voided="${record.voided}">
@@ -2190,9 +2190,81 @@ async function loadParticipationHistory() {
     elements.participationHistoryEmpty.textContent = error.message;
     elements.participationHistoryEmpty.hidden = false;
   }
+  await loadExpositionHistory();
   await loadCourseReviewRequests();
   await loadCourseEvaluations();
 }
+
+// Edición posterior de comentarios (participación individual y exposición grupal).
+function commentCell(kind, id, comment) {
+  return `<div data-comment-cell="${kind}" data-id="${id}">
+    <span>${escapeHtml(comment || "—")}</span>
+    <button class="button button-quiet" type="button" data-comment-edit>Editar</button>
+    <div hidden>
+      <textarea class="field" rows="3" maxlength="1000" aria-label="Comentario">${escapeHtml(comment || "")}</textarea>
+      <button class="button button-add" type="button" data-comment-save>Guardar</button>
+      <button class="button button-quiet" type="button" data-comment-cancel>Cancelar</button>
+    </div></div>`;
+}
+
+async function loadExpositionHistory() {
+  const body = $("#exposition-history-body");
+  const courseId = state.course.id;
+  try {
+    const items = await api(`/courses/${courseId}/group-expositions`);
+    if (state.course?.id !== courseId) return;
+    body.innerHTML = items.map((item) => `
+      <tr><td>${escapeHtml(item.group_name)}</td><td>${item.group_score}</td>
+        <td class="participation-note">${commentCell("exposition", item.id, item.comment)}</td>
+        <td>${escapeHtml(formatDate(item.created_at))}</td></tr>`).join("")
+      || '<tr><td colspan="4">Todavía no hay exposiciones registradas.</td></tr>';
+  } catch (error) {
+    body.innerHTML = `<tr><td colspan="4">${escapeHtml(error.message)}</td></tr>`;
+  }
+}
+
+$("#participations-view").addEventListener("click", async (event) => {
+  const cell = event.target.closest("[data-comment-cell]");
+  const button = event.target.closest("button");
+  if (!cell || !button || !state.course) return;
+  const editor = cell.querySelector("div");
+  const text = editor.querySelector("textarea");
+  const toggle = (editing) => {
+    editor.hidden = !editing;
+    cell.querySelector("[data-comment-edit]").hidden = editing;
+  };
+  if (button.matches("[data-comment-edit]")) { toggle(true); text.focus(); return; }
+  if (button.matches("[data-comment-cancel]")) { text.value = text.defaultValue; toggle(false); return; }
+  const comment = text.value.trim() || null;
+  const base = `/courses/${state.course.id}`;
+  const id = Number(cell.dataset.id);
+  setBusy(button, true, "Guardando…");
+  try {
+    if (cell.dataset.commentCell === "participation") {
+      await api(`${base}/participations/${id}/comment`, { method: "PATCH", body: JSON.stringify({ comment }) });
+    } else {
+      // Se relee la exposición para no pisar notas corregidas en otra pestaña.
+      const current = await api(`${base}/group-expositions/${id}`);
+      await api(`${base}/group-expositions/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          group_score: current.group_score,
+          members: current.members.map(({ student_id, present, score, position }) => ({ student_id, present, score, position })),
+          comment,
+          duration_seconds: current.duration_seconds,
+        }),
+      });
+    }
+    cell.querySelector("span").textContent = comment || "—";
+    text.defaultValue = text.value = comment || "";
+    toggle(false);
+    notify("Comentario actualizado.");
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
 
 function ensureDraftRosterCoverage() {
   const activeIds = new Set(state.students.map((student) => Number(student.id)));
