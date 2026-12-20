@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+import json
 import os
 from pathlib import Path
 from typing import List, Optional
@@ -76,6 +77,10 @@ from src.api.schemas import (
     QuickActivityResultsResponse,
     QuickActivitySubmitRequest,
     QuickActivitySubmitResponse,
+    WaygroundActivityCreateRequest,
+    WaygroundActivityResponse,
+    WaygroundImportPreviewResponse,
+    WaygroundResultsResponse,
     SpecialtyResponse,
     StudentQuickActivityResponse,
     StudentQuickSubmissionResponse,
@@ -197,6 +202,12 @@ from src.services.quick_activity_service import (
     NotEnrolledInCourseError,
     QuickActivityNotFoundError,
     QuickActivityStateError,
+)
+from src.services.wayground_service import (
+    MAX_IMPORT_FILE_BYTES,
+    WaygroundActivityNotFoundError,
+    WaygroundActivityStateError,
+    WaygroundImportError,
 )
 from src.services.roster_import import MAX_FILE_BYTES, RosterFormatError
 from src.services.roster_service import RosterAlreadyImportedError
@@ -2872,6 +2883,129 @@ def list_my_quick_submissions(
         StudentQuickSubmissionResponse(**item)
         for item in _quick_service(request).student_submissions(user.id)
     ]
+
+
+def _wayground_service(request: Request):
+    return request.app.state.app_context.wayground_service
+
+
+def _wayground_call(action):
+    try:
+        return action()
+    except WaygroundActivityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except WaygroundActivityStateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except WaygroundImportError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post(
+    "/courses/{course_id}/wayground-activities",
+    response_model=WaygroundActivityResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["cacería Wayground"],
+    dependencies=[Depends(require_course_access)],
+)
+def create_wayground_activity(
+    course_id: int,
+    payload: WaygroundActivityCreateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(current_user),
+) -> WaygroundActivityResponse:
+    return WaygroundActivityResponse(**_wayground_call(
+        lambda: _wayground_service(request).create(
+            course_id,
+            created_by_user_id=user.id,
+            title=payload.title,
+            external_url=payload.external_url,
+            activity_date=payload.activity_date,
+        )
+    ))
+
+
+@app.get(
+    "/courses/{course_id}/wayground-activities",
+    response_model=List[WaygroundActivityResponse],
+    tags=["cacería Wayground"],
+    dependencies=[Depends(require_course_access)],
+)
+def list_wayground_activities(course_id: int, request: Request) -> List[WaygroundActivityResponse]:
+    return [
+        WaygroundActivityResponse(**activity)
+        for activity in _wayground_service(request).list_for_course(course_id)
+    ]
+
+
+@app.post(
+    "/courses/{course_id}/wayground-activities/{activity_id}/preview",
+    response_model=WaygroundImportPreviewResponse,
+    tags=["cacería Wayground"],
+    dependencies=[Depends(require_course_access)],
+)
+async def preview_wayground_results(
+    course_id: int,
+    activity_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+) -> WaygroundImportPreviewResponse:
+    file_data = await file.read(MAX_IMPORT_FILE_BYTES + 1)
+    return WaygroundImportPreviewResponse(**_wayground_call(
+        lambda: _wayground_service(request).preview(
+            course_id, activity_id, file.filename or "", file_data
+        )
+    ))
+
+
+@app.post(
+    "/courses/{course_id}/wayground-activities/{activity_id}/results",
+    response_model=WaygroundResultsResponse,
+    tags=["cacería Wayground"],
+    dependencies=[Depends(require_course_access)],
+)
+async def import_wayground_results(
+    course_id: int,
+    activity_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    assignments: str = Form(...),
+) -> WaygroundResultsResponse:
+    file_data = await file.read(MAX_IMPORT_FILE_BYTES + 1)
+    try:
+        parsed_assignments = json.loads(assignments)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            422,
+            "La asignación de estudiantes no tiene un formato JSON válido.",
+        ) from exc
+    if not isinstance(parsed_assignments, list):
+        raise HTTPException(
+            422,
+            "La asignación debe ser una lista de filas y estudiantes.",
+        )
+    return WaygroundResultsResponse(**_wayground_call(
+        lambda: _wayground_service(request).import_results(
+            course_id,
+            activity_id,
+            file.filename or "",
+            file_data,
+            parsed_assignments,
+        )
+    ))
+
+
+@app.get(
+    "/courses/{course_id}/wayground-activities/{activity_id}/results",
+    response_model=WaygroundResultsResponse,
+    tags=["cacería Wayground"],
+    dependencies=[Depends(require_course_access)],
+)
+def get_wayground_results(
+    course_id: int, activity_id: int, request: Request
+) -> WaygroundResultsResponse:
+    return WaygroundResultsResponse(**_wayground_call(
+        lambda: _wayground_service(request).results(course_id, activity_id)
+    ))
 
 
 

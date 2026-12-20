@@ -36,7 +36,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -53,6 +53,8 @@ from src.repositories.sqlalchemy.models import (
     QuickActivityQuestionORM,
     QuickActivityResponseORM,
     StudentORM,
+    WaygroundActivityORM,
+    WaygroundResultORM,
 )
 
 SessionFactory = Callable[[], Session]
@@ -625,7 +627,23 @@ class QuickActivityService:
                 .order_by(QuickActivityORM.closed_at.asc(), QuickActivityORM.id.asc())
                 .options(selectinload(QuickActivityORM.questions))
             ).all()
-            if not activities:
+            wayground_activities = session.execute(
+                select(WaygroundActivityORM, CourseORM.name)
+                .join(CourseORM, CourseORM.id == WaygroundActivityORM.course_id)
+                .where(
+                    WaygroundActivityORM.course_id.in_(course_ids),
+                    WaygroundActivityORM.imported_at.is_not(None),
+                )
+                .order_by(
+                    WaygroundActivityORM.activity_date.asc(),
+                    WaygroundActivityORM.id.asc(),
+                )
+                .options(
+                    selectinload(WaygroundActivityORM.results)
+                    .selectinload(WaygroundResultORM.student)
+                )
+            ).all()
+            if not activities and not wayground_activities:
                 return []
 
             activity_ids = [activity.id for activity, _ in activities]
@@ -644,7 +662,7 @@ class QuickActivityService:
                 .where(QuickActivityResponseORM.activity_id.in_(activity_ids))
                 .options(selectinload(QuickActivityResponseORM.answers))
                 .order_by(QuickActivityResponseORM.attempt)
-            ).scalars().all()
+            ).scalars().all() if activity_ids else []
             latest_responses: dict[tuple[int, int], QuickActivityResponseORM] = {}
             for response in responses:
                 latest_responses[(response.activity_id, response.student_id)] = response
@@ -692,6 +710,8 @@ class QuickActivityService:
                     "course_id": activity.course_id,
                     "course_name": course_name,
                     "activity_title": activity.title,
+                    "source": "live",
+                    "activity_date": None,
                     "closed_at": _utc(activity.closed_at),
                     "points": own_result["points"],
                     "rank": rank,
@@ -699,7 +719,74 @@ class QuickActivityService:
                     "participated": own_result["participated"],
                     "correct_answers": own_result["correct_answers"],
                     "question_count": len(activity.questions),
+                    "accuracy": None,
                 })
+            for activity, course_name in wayground_activities:
+                own_student = student_by_course.get(activity.course_id)
+                if own_student is None:
+                    continue
+                result_by_student = {
+                    result.student_id: result for result in activity.results
+                }
+                ranking = [
+                    {
+                        "student": student,
+                        "result": result_by_student.get(student.id),
+                        "points": (
+                            result_by_student[student.id].points
+                            if student.id in result_by_student else 0
+                        ),
+                    }
+                    for student in roster_by_course.get(activity.course_id, [])
+                ]
+                ranking.sort(key=lambda item: (
+                    -item["points"],
+                    self._random_tie_key(
+                        f"wayground:{activity.id}", item["student"].id
+                    ),
+                ))
+                own_result = next(
+                    item for item in ranking if item["student"].id == own_student.id
+                )
+                result = own_result["result"]
+
+                def report_count(value: Optional[str]) -> int:
+                    normalized = (value or "").strip()
+                    return int(normalized) if normalized.isdecimal() else 0
+
+                correct = report_count(result.correct) if result else 0
+                incorrect = report_count(result.incorrect) if result else 0
+                unattempted = report_count(result.unattempted) if result else 0
+                has_question_counts = bool(
+                    result and result.correct is not None and result.incorrect is not None
+                    and result.unattempted is not None
+                )
+                history.append({
+                    "activity_id": activity.id,
+                    "course_id": activity.course_id,
+                    "course_name": course_name,
+                    "activity_title": activity.title,
+                    "source": "wayground",
+                    "activity_date": activity.activity_date,
+                    "closed_at": None,
+                    "points": own_result["points"],
+                    "rank": next(
+                        index for index, item in enumerate(ranking, start=1)
+                        if item["student"].id == own_student.id
+                    ),
+                    "active_student_count": len(ranking),
+                    "participated": result is not None,
+                    "correct_answers": correct,
+                    "question_count": correct + incorrect + unattempted
+                    if has_question_counts else 0,
+                    "accuracy": result.accuracy if result else None,
+                })
+            history.sort(key=lambda item: (
+                item["activity_date"]
+                or (_utc(item["closed_at"]).date() if item["closed_at"] else date.min),
+                item["source"],
+                item["activity_id"],
+            ))
             return history
 
 
@@ -868,6 +955,12 @@ class QuickActivityService:
                     QuickActivityORM.live_phase == "finished",
                 )
             ).all()
+            wayground_quizzes = session.execute(
+                select(WaygroundActivityORM.id, WaygroundActivityORM.activity_date).where(
+                    WaygroundActivityORM.course_id == course_id,
+                    WaygroundActivityORM.imported_at.is_not(None),
+                )
+            ).all()
             quiz_ids = [quiz.id for quiz in completed_quizzes]
             quiz_weeks = {
                 quiz.id: self._ranking_week(quiz.closed_at, cycle_start)
@@ -907,6 +1000,21 @@ class QuickActivityService:
                     QuickActivityResponseORM.student_id,
                 )
             ).all() if quiz_ids else []
+            wayground_score_rows = session.execute(
+                select(
+                    WaygroundResultORM.activity_id,
+                    WaygroundResultORM.student_id,
+                    WaygroundResultORM.points,
+                )
+                .join(
+                    WaygroundActivityORM,
+                    WaygroundActivityORM.id == WaygroundResultORM.activity_id,
+                )
+                .where(
+                    WaygroundActivityORM.course_id == course_id,
+                    WaygroundActivityORM.imported_at.is_not(None),
+                )
+            ).all() if wayground_quizzes else []
 
             points_by_period = {
                 "apertura": {},
@@ -922,6 +1030,27 @@ class QuickActivityService:
                 period = (
                     "apertura" if week is not None and 1 <= week <= 7
                     else "clausura" if week is not None and 9 <= week <= cycle_week_count
+                    else None
+                )
+                if period:
+                    points_by_period[period][row.student_id] = (
+                        points_by_period[period].get(row.student_id, 0) + points
+                    )
+            wayground_weeks = {
+                quiz.id: (quiz.activity_date - cycle_start).days // 7 + 1
+                if cycle_start is not None else None
+                for quiz in wayground_quizzes
+            }
+            for row in wayground_score_rows:
+                points = int(row.points or 0)
+                points_by_period["total"][row.student_id] = (
+                    points_by_period["total"].get(row.student_id, 0) + points
+                )
+                week = wayground_weeks.get(row.activity_id)
+                period = (
+                    "apertura" if week is not None and 1 <= week <= 7
+                    else "clausura"
+                    if week is not None and 9 <= week <= cycle_week_count
                     else None
                 )
                 if period:
@@ -945,11 +1074,17 @@ class QuickActivityService:
             }
             aperture_quiz_count = sum(
                 1 for week in quiz_weeks.values() if week is not None and 1 <= week <= 7
+            ) + sum(
+                1 for week in wayground_weeks.values() if week is not None and 1 <= week <= 7
             )
             closing_quiz_count = sum(
                 1 for week in quiz_weeks.values()
                 if week is not None and 9 <= week <= cycle_week_count
+            ) + sum(
+                1 for week in wayground_weeks.values()
+                if week is not None and 9 <= week <= cycle_week_count
             )
+            total_quiz_count = len(completed_quizzes) + len(wayground_quizzes)
             periods = {
                 "apertura": self._ranking_period(
                     "apertura",
@@ -975,7 +1110,7 @@ class QuickActivityService:
                     "total",
                     roster,
                     points_by_period["total"],
-                    len(completed_quizzes),
+                    total_quiz_count,
                     tie_scope=f"{course.id}:total",
                     available=True,
                     start_week=None,

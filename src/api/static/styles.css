@@ -1158,6 +1158,26 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .quick-seconds-field .form-label { margin: 0; }
 .quick-chip.is-legacy { background: #eef1f5; color: #536070; }
 .quick-chip.is-live { background: #fde8e3; color: #b24a32; }
+.wayground-panel { margin-top: 22px; padding: 18px; border: 1px solid var(--line); border-radius: 6px; background: #fbfcfe; }
+.wayground-panel h3 { margin: 0 0 5px; color: var(--forest); font-family: Fraunces, Georgia, serif; font-size: 21px; font-weight: 500; }
+.wayground-panel h4 { margin: 0; color: var(--forest); font-size: 15px; }
+.wayground-layout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 16px; align-items: start; margin-top: 14px; }
+.wayground-create-form { display: grid; gap: 8px; background: var(--white); }
+.wayground-create-form .field { height: 38px; }
+.wayground-import-panel { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.wayground-import-panel > h4 { margin-bottom: 5px; }
+.wayground-upload-form { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; margin-top: 12px; }
+.wayground-upload-form .field { max-width: 420px; }
+.wayground-status { min-height: 16px; margin-top: 8px; }
+.wayground-preview { margin-top: 12px; }
+.wayground-preview-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.wayground-preview-heading > div { display: grid; gap: 3px; }
+.wayground-results-table { min-width: 760px; }
+.wayground-results-table th small { color: var(--muted); font-weight: 400; }
+.wayground-match { min-width: 210px; height: 34px; font-size: 11px; }
+.wayground-review-note { display: block; margin-top: 4px; color: #9c4a3f; }
+.wayground-activity-row .quick-activity-actions a { text-decoration: none; }
+@media (max-width: 960px) { .wayground-layout { grid-template-columns: 1fr; } }
 
 /* Pantalla del quiz en vivo (para proyectar) */
 .live-stage { width: min(1200px, calc(100vw - 24px)); max-width: none; height: min(860px, calc(100vh - 24px)); max-height: none; padding: 0; border: 0; border-radius: 10px; background: #0d2557; color: white; }

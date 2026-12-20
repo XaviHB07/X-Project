@@ -502,6 +502,31 @@ presentar ganadores con 0 puntos. Debajo muestra al resto de participantes en
 una lista con desplazamiento, incluyendo aciertos, desaciertos, preguntas sin
 responder y puntaje.
 
+**Cacería en Wayground.** Es una modalidad aparte: el docente guarda un enlace
+HTTPS de `wayground.com` (o un enlace legado de `quizizz.com`) y la fecha real
+de la sesión; el enlace se abre en una pestaña independiente para iniciar la
+actividad y mostrar su código/QR. En Wayground, los participantes deben usar
+su código universitario como nombre. Al finalizar, se importa el reporte
+`.xlsx` o `.csv`; el importador reconoce la hoja **Participant Data** y el
+campo **Player Name** del reporte real. Cuando existe **Score**, ese es el valor
+que se suma al ranking; **Points** y **Total Points** se conservan aparte como
+métrica de respuestas/puntos posibles. También se conservan puesto, nombres,
+accuracy, preguntas intentadas, aciertos, errores, preguntas sin calificar,
+tiempo, inicio, info y adaptaciones cuando el reporte los incluye. Los reportes
+se previsualizan y los códigos que no coinciden exactamente, los duplicados y
+las asignaciones deben revisarse manualmente. El docente ve las filas y
+puntajes antes de **Cargar resultados**. La carga es atómica y no se puede
+duplicar; los puntos confirmados se agregan al ranking acumulado y al periodo
+según la fecha seleccionada. No se consulta una API privada de Wayground.
+
+La [documentación oficial de reportes de Wayground](https://help.wayground.com/support/solutions/articles/158000404058-reports-on-wayground)
+describe la pestaña **Participants** con accuracy, puntos/score y conteos de
+respuestas correctas e incorrectas, y la descarga de reportes. No publica una
+especificación estable de nombres de columnas/formatos de exportación; el
+importador se contrastó además con un reporte `.xlsx` real y mantiene alias
+alternativos, exigiendo revisión cuando no puede asociar estudiantes
+automáticamente.
+
 Al finalizar, la presentación animada sincroniza su inicio usando el instante
 UTC de cierre devuelto por el servidor. El celular recibe únicamente la
 posición y el número de alternativas; sus botones de respuesta son rojo, azul,

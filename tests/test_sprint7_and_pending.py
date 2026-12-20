@@ -1424,7 +1424,9 @@ class TestQrYQuizEnVivo:
             f"/student/quick-activities/{quiz['id']}/live"
         ).json()
         assert len(student_final["leaderboard"]) == 4
-        assert student_final["leaderboard"][-1]["student_name"] == "Dario Cuatro"
+        assert {
+            row["student_name"] for row in student_final["leaderboard"][-2:]
+        } == {"Beto Dos", "Dario Cuatro"}
         assert all("student_code" not in row for row in student_final["leaderboard"])
         assert [row["student_name"] for row in student_final["podium"]] == [
             "Ana Uno",

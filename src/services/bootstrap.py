@@ -51,6 +51,7 @@ from src.services.institution_service import InstitutionService
 from src.services.material_service import CourseMaterialService
 from src.services.quick_activity_service import QuickActivityService
 from src.services.quick_activity_email_service import QuickActivityResultsEmailService
+from src.services.wayground_service import WaygroundIntegrationService
 from src.services.roster_service import RosterService
 from src.services.selection_service import SelectionService
 from src.services.session_service import SessionService
@@ -104,6 +105,7 @@ class AppContext:
     institution_service: InstitutionService
     quick_activity_service: QuickActivityService
     quick_activity_email_service: QuickActivityResultsEmailService
+    wayground_service: WaygroundIntegrationService
 
 
 # Columnas agregadas a tablas que ya existían antes del Sprint 1. `create_all`
@@ -155,6 +157,19 @@ _ADDED_COLUMNS = [
     ("quick_activity_questions", "correct_options", "JSON"),
     ("quick_activity_questions", "accepted_answers", "JSON"),
     ("quick_activity_answers", "selected_options", "JSON"),
+    # Wayground (extensión del reporte Participant Data en versiones previas).
+    ("wayground_results", "source_rank", "VARCHAR(32)"),
+    ("wayground_results", "first_name", "VARCHAR(255)"),
+    ("wayground_results", "last_name", "VARCHAR(255)"),
+    ("wayground_results", "questions_attempted", "VARCHAR(32)"),
+    ("wayground_results", "yet_to_be_graded", "VARCHAR(100)"),
+    ("wayground_results", "partially_correct", "VARCHAR(100)"),
+    ("wayground_results", "ungraded", "VARCHAR(100)"),
+    ("wayground_results", "reported_points", "VARCHAR(100)"),
+    ("wayground_results", "total_points", "VARCHAR(100)"),
+    ("wayground_results", "started_at", "VARCHAR(100)"),
+    ("wayground_results", "info", "TEXT"),
+    ("wayground_results", "accommodations", "TEXT"),
     # HU-A8 (Sprint 5): apellidos y nombres del docente por separado.
     ("users", "last_names", "VARCHAR(255)"),
     ("users", "first_names", "VARCHAR(255)"),
@@ -516,4 +531,5 @@ def build_app_context(config_path: Path = DEFAULT_CONFIG_PATH, create_tables: bo
         institution_service=InstitutionService(session_factory),
         quick_activity_service=QuickActivityService(session_factory),
         quick_activity_email_service=QuickActivityResultsEmailService(session_factory),
+        wayground_service=WaygroundIntegrationService(session_factory),
     )

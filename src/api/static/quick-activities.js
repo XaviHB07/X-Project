@@ -93,6 +93,9 @@ function newQuestionDraft() {
 function resetQuickActivities(reloadIfVisible = false) {
   clearInterval(quickState.tickTimer);
   clearInterval(quickState.pollTimer);
+  if (typeof resetWaygroundActivities === "function") {
+    resetWaygroundActivities(reloadIfVisible);
+  }
   if (!state.authenticatedUser) {
     // Cierre de sesión: no debe quedar a la vista la actividad de otra cuenta.
     quickState.joined = null;

@@ -83,6 +83,7 @@ def material_context():
         ("tema.xlsx", make_xlsx("Texto de la hoja"), "Texto de la hoja"),
         ("tema.pdf", make_pdf("Texto del PDF"), "Texto del PDF"),
     ],
+    ids=("docx", "pptx", "xlsx", "pdf"),
 )
 def test_upload_extracts_and_persists_supported_document_text(
     material_context, file_name, file_data, expected_text

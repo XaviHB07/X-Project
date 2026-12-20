@@ -796,32 +796,38 @@ async function loadStudentHuntHistory() {
   elements.studentHuntHistoryEmpty.textContent = "Cargando el historial de cacerías…";
   try {
     const records = await api("/student/live-activity-history");
-    elements.studentHuntHistoryList.innerHTML = records.map((record) => `
-      <article class="student-hunt-history-card">
-        <div class="student-hunt-history-heading">
-          <div>
-            <p class="eyebrow">${escapeHtml(record.course_name)}</p>
-            <h3>${escapeHtml(record.activity_title)}</h3>
+    elements.studentHuntHistoryList.innerHTML = records.map((record) => {
+      const eventDate = record.activity_date
+        ? new Date(`${record.activity_date}T12:00:00`)
+        : record.closed_at ? new Date(record.closed_at) : null;
+      const dateLabel = eventDate ? escapeHtml(formatDateOnly(eventDate)) : "—";
+      const timeLabel = record.source === "wayground"
+        ? "Wayground"
+        : record.closed_at ? escapeHtml(formatTime(record.closed_at)) : "—";
+      const participation = !record.participated
+        ? "No participaste en esta cacería; se registra 0 puntos."
+        : record.source === "wayground"
+          ? `Resultados de Wayground${record.accuracy ? ` · precisión ${escapeHtml(record.accuracy)}` : ""}`
+          : `${record.correct_answers} de ${record.question_count} respuestas correctas`;
+      return `
+        <article class="student-hunt-history-card">
+          <div class="student-hunt-history-heading">
+            <div>
+              <p class="eyebrow">${escapeHtml(record.course_name)}</p>
+              <h3>${escapeHtml(record.activity_title)}</h3>
+            </div>
+            <div class="student-hunt-history-datetime">
+              <div><span>Fecha</span><time datetime="${record.activity_date || record.closed_at || ""}">${dateLabel}</time></div>
+              <div><span>${record.source === "wayground" ? "Origen" : "Hora"}</span><time>${timeLabel}</time></div>
+            </div>
           </div>
-          <div class="student-hunt-history-datetime">
-            <div><span>Fecha</span><time datetime="${record.closed_at || ""}">${
-              record.closed_at ? escapeHtml(formatDateOnly(record.closed_at)) : "—"
-            }</time></div>
-            <div><span>Hora</span><time datetime="${record.closed_at || ""}">${
-              record.closed_at ? escapeHtml(formatTime(record.closed_at)) : "—"
-            }</time></div>
+          <div class="student-hunt-history-results">
+            <div><span>Puntaje</span><strong>${record.points.toLocaleString("es")} <small>pts</small></strong></div>
+            <div><span>Tu puesto</span><strong>${record.rank}.º <small>de ${record.active_student_count}</small></strong></div>
           </div>
-        </div>
-        <div class="student-hunt-history-results">
-          <div><span>Puntaje</span><strong>${record.points.toLocaleString("es")} <small>pts</small></strong></div>
-          <div><span>Tu puesto</span><strong>${record.rank}.º <small>de ${record.active_student_count}</small></strong></div>
-        </div>
-        <p class="student-hunt-history-participation">${
-          record.participated
-            ? `${record.correct_answers} de ${record.question_count} respuestas correctas`
-            : "No participaste en esta cacería; se registra 0 puntos."
-        }</p>
-      </article>`).join("");
+          <p class="student-hunt-history-participation">${participation}</p>
+        </article>`;
+    }).join("");
     elements.studentHuntHistoryEmpty.hidden = records.length > 0;
     elements.studentHuntHistoryEmpty.textContent =
       "Todavía no se han realizado cacerías en tus cursos.";

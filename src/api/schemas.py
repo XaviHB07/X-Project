@@ -585,6 +585,8 @@ class StudentLiveActivityHistoryResponse(BaseModel):
     course_id: int
     course_name: str
     activity_title: str
+    source: Literal["live", "wayground"] = "live"
+    activity_date: Optional[date] = None
     closed_at: Optional[datetime] = None
     points: int
     rank: int
@@ -592,6 +594,7 @@ class StudentLiveActivityHistoryResponse(BaseModel):
     participated: bool
     correct_answers: int
     question_count: int
+    accuracy: Optional[str] = None
 
 
 class StudentEvaluationCreate(BaseModel):
@@ -1090,6 +1093,98 @@ class QuickActivityResponse(BaseModel):
     created_at: datetime
     response_count: int = 0
     questions: List[QuickQuestionResponse]
+
+
+class WaygroundActivityCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    external_url: str = Field(..., min_length=1, max_length=2048)
+    activity_date: Optional[date] = None
+
+
+class WaygroundActivityResponse(BaseModel):
+    id: int
+    course_id: int
+    title: str
+    external_url: str
+    activity_date: date
+    created_at: datetime
+    imported_at: Optional[datetime] = None
+    imported_student_count: int = 0
+    is_imported: bool = False
+
+
+class WaygroundStudentMatchResponse(BaseModel):
+    student_id: int
+    student_code: str
+    student_name: str
+
+
+class WaygroundPreviewRowResponse(BaseModel):
+    source_row: int
+    source_name: str
+    points: int
+    score: Optional[str] = None
+    accuracy: Optional[str] = None
+    source_rank: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    questions_attempted: Optional[str] = None
+    correct: Optional[str] = None
+    yet_to_be_graded: Optional[str] = None
+    partially_correct: Optional[str] = None
+    incorrect: Optional[str] = None
+    ungraded: Optional[str] = None
+    unattempted: Optional[str] = None
+    time_taken: Optional[str] = None
+    reported_points: Optional[str] = None
+    total_points: Optional[str] = None
+    started_at: Optional[str] = None
+    info: Optional[str] = None
+    accommodations: Optional[str] = None
+    suggested_student_id: Optional[int] = None
+    match_status: Literal["matched", "needs_review"]
+    student_id: Optional[int] = None
+    student_code: Optional[str] = None
+    student_name: Optional[str] = None
+
+
+class WaygroundImportPreviewResponse(BaseModel):
+    activity: WaygroundActivityResponse
+    point_field: str
+    sheet_name: str
+    students: List[WaygroundStudentMatchResponse]
+    rows: List[WaygroundPreviewRowResponse]
+
+
+class WaygroundImportedResultResponse(BaseModel):
+    student_id: int
+    student_code: str
+    student_name: str
+    source_name: str
+    points: int
+    score: Optional[str] = None
+    accuracy: Optional[str] = None
+    source_rank: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    questions_attempted: Optional[str] = None
+    correct: Optional[str] = None
+    yet_to_be_graded: Optional[str] = None
+    partially_correct: Optional[str] = None
+    incorrect: Optional[str] = None
+    ungraded: Optional[str] = None
+    unattempted: Optional[str] = None
+    time_taken: Optional[str] = None
+    reported_points: Optional[str] = None
+    total_points: Optional[str] = None
+    started_at: Optional[str] = None
+    info: Optional[str] = None
+    accommodations: Optional[str] = None
+
+
+class WaygroundResultsResponse(BaseModel):
+    activity: WaygroundActivityResponse
+    results: List[WaygroundImportedResultResponse]
 
 
 class QuickAnswerResponse(BaseModel):

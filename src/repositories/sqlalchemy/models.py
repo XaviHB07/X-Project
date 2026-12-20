@@ -814,3 +814,64 @@ class QuickActivityAnswerORM(Base):
 
     response: Mapped["QuickActivityResponseORM"] = relationship(back_populates="answers")
     question: Mapped["QuickActivityQuestionORM"] = relationship()
+
+
+class WaygroundActivityORM(Base):
+    """Cacería externa en Wayground y su fecha para el ranking académico."""
+
+    __tablename__ = "wayground_activities"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False, index=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    external_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    activity_date: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    imported_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    results: Mapped[List["WaygroundResultORM"]] = relationship(
+        back_populates="activity", cascade="all, delete-orphan"
+    )
+
+
+class WaygroundResultORM(Base):
+    """Resultado individual del reporte externo validado por el docente."""
+
+    __tablename__ = "wayground_results"
+    __table_args__ = (
+        UniqueConstraint(
+            "activity_id", "student_id", name="uq_wayground_result_activity_student"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    activity_id: Mapped[int] = mapped_column(
+        ForeignKey("wayground_activities.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    source_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    points: Mapped[int] = mapped_column(Integer, nullable=False)
+    score: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    accuracy: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    source_rank: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    first_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    questions_attempted: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    correct: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    yet_to_be_graded: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    partially_correct: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    incorrect: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    ungraded: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    unattempted: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    time_taken: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    reported_points: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    total_points: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    started_at: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    info: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    accommodations: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    activity: Mapped["WaygroundActivityORM"] = relationship(back_populates="results")
+    student: Mapped["StudentORM"] = relationship()

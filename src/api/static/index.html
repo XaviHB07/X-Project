@@ -9,6 +9,7 @@
     <script src="/assets/app.js" defer></script>
     <script src="/assets/institutions.js" defer></script>
     <script src="/assets/quick-activities.js" defer></script>
+    <script src="/assets/wayground-activities.js" defer></script>
     <script src="/assets/live-quiz.js" defer></script>
     <script src="/assets/qr-scanner.js" defer></script>
   </head>
@@ -692,6 +693,46 @@
               </section>
             </div>
             <section id="quick-responses" class="quick-responses" hidden aria-live="polite"></section>
+            <section class="wayground-panel" aria-labelledby="wayground-title">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">INTEGRACIÓN EXTERNA</p>
+                  <h3 id="wayground-title">Cacería en Wayground</h3>
+                  <p class="form-note">Crea la actividad en Wayground y pide que cada estudiante use su código universitario como nombre. Al terminar, importa el reporte para revisar la coincidencia y los puntajes antes de cargarlos al ranking.</p>
+                </div>
+              </div>
+              <div class="wayground-layout">
+                <form id="wayground-create-form" class="setup-card wayground-create-form">
+                  <h4>Nueva cacería</h4>
+                  <label class="form-label" for="wayground-title-input">Título</label>
+                  <input class="field" id="wayground-title-input" type="text" maxlength="255" placeholder="Ej. Repaso de la sesión 9" required />
+                  <label class="form-label" for="wayground-url-input">Enlace de Wayground</label>
+                  <input class="field" id="wayground-url-input" type="url" maxlength="2048" placeholder="https://wayground.com/..." required />
+                  <label class="form-label" for="wayground-date-input">Fecha de la cacería</label>
+                  <input class="field" id="wayground-date-input" type="date" />
+                  <button class="button button-add" id="wayground-create-submit" type="submit">Guardar enlace</button>
+                </form>
+                <section class="quick-activity-list-panel" aria-labelledby="wayground-list-title">
+                  <div class="panel-heading">
+                    <h4 id="wayground-list-title">Cacerías del curso</h4>
+                    <span class="count-badge" id="wayground-count">0</span>
+                  </div>
+                  <div id="wayground-activity-list" class="quick-activity-list"></div>
+                  <p class="history-none" id="wayground-empty">Todavía no hay cacerías de Wayground en este curso.</p>
+                </section>
+              </div>
+              <section id="wayground-import-panel" class="wayground-import-panel" hidden aria-live="polite">
+                <h4 id="wayground-import-title">Importar resultados</h4>
+                <p class="form-note">Sube el reporte descargado de Wayground (.xlsx o .csv). Se detectan las columnas de participantes y puntos/puntaje; revisa cada asociación antes de guardar.</p>
+                <form id="wayground-upload-form" class="wayground-upload-form">
+                  <label class="form-label" for="wayground-file-input">Reporte de participantes</label>
+                  <input class="field" id="wayground-file-input" type="file" accept=".xlsx,.csv" required />
+                  <button class="button button-quiet" id="wayground-preview-submit" type="submit">Analizar reporte</button>
+                </form>
+                <p class="form-note wayground-status" id="wayground-status" role="status" aria-live="polite"></p>
+                <div id="wayground-preview" class="wayground-preview" hidden></div>
+              </section>
+            </section>
           </section>
 
         </div>

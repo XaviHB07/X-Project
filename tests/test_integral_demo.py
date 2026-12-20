@@ -86,6 +86,14 @@ def student_client(app, ref, password=None):
     return c
 
 
+def demo_history_student_client(app, ref):
+    password = {
+        "U001": "clave-alumno-segura-1",
+        "U002": STATE.get("u002_pass", "U002"),
+    }.get(ref, ref)
+    return student_client(app, ref, password=password)
+
+
 def need(*keys):
     missing = [k for k in keys if k not in STATE]
     if missing:
@@ -209,11 +217,12 @@ class Test02Administrador:
             "email": "otro@uni.edu", "course_ids": [STATE["course_id"]]})
         assert r.status_code in (400, 409)
 
-    def test_02_10_docente_sin_cursos_rechazado(self, admin):
+    def test_02_10_docente_sin_cursos_permitido(self, admin):
         r = admin.post("/admin/teachers", json={
             "username": "sin.curso", "full_name": "Sin Curso", "dni": "11112222",
             "email": "sc@uni.edu", "course_ids": []})
-        assert r.status_code == 422
+        assert r.status_code == 201
+        assert r.json()["course_ids"] == []
 
     def test_02_11_listar_y_editar_docente(self, admin):
         need("teacher_id")
@@ -732,12 +741,12 @@ class Test09Estudiante:
         need("part_a")
         sid_a = STATE["student_a"]
         ref = next(k for k, v in STATE["students"].items() if v == sid_a)
-        c = student_client(app_env["app"], ref)
+        c = demo_history_student_client(app_env["app"], ref)
         h = c.get("/student/history").json()
         mine = [x for x in h if x["id"] == STATE["part_a"]["id"]]
         assert len(mine) == 1
         assert mine[0]["grade_visible"] is False
-        assert mine[0]["score"] is None                       # el backend NO devuelve la nota
+        assert "score" not in mine[0]                         # el backend NO devuelve la nota
         assert "4.5" not in c.get("/student/history").text
         assert mine[0]["difficulty"] == 4 and mine[0]["question"] == "¿Qué es una derivada?"
         STATE["student_a_ref"] = ref
@@ -751,7 +760,7 @@ class Test09Estudiante:
     def test_09_8_estudiante_ve_la_nota_publicada(self, app_env):
         need("student_a_ref")
         ref = STATE["student_a_ref"]
-        c = student_client(app_env["app"], ref)
+        c = demo_history_student_client(app_env["app"], ref)
         mine = next(x for x in c.get("/student/history").json() if x["id"] == STATE["part_a"]["id"])
         assert mine["grade_visible"] is True and mine["score"] == 4.5
 
@@ -760,14 +769,14 @@ class Test09Estudiante:
         teacher.patch(f"/courses/{STATE['course_id']}/participations/{STATE['part_a']['id']}/visibility",
                       json={"grade_visible": False})
         ref = STATE["student_a_ref"]
-        c = student_client(app_env["app"], ref)
+        c = demo_history_student_client(app_env["app"], ref)
         mine = next(x for x in c.get("/student/history").json() if x["id"] == STATE["part_a"]["id"])
-        assert mine["score"] is None
+        assert "score" not in mine
 
     def test_09_10_alumno_no_ve_participaciones_de_otro(self, app_env):
         need("part_b", "student_b")
         ref_a = STATE["student_a_ref"]
-        c = student_client(app_env["app"], ref_a)
+        c = demo_history_student_client(app_env["app"], ref_a)
         ids = [x["id"] for x in c.get("/student/history").json()]
         assert STATE["part_b"]["id"] not in ids
 
