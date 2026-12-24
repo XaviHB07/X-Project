@@ -108,8 +108,23 @@ def build_session_factory(database_url: str) -> SessionFactory:
     """
     from sqlalchemy import create_engine
 
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    engine = create_engine(database_url, connect_args=connect_args, future=True)
+    from src import settings
+
+    # CFG-01: los proveedores entregan `postgresql://` (o `postgres://`); se
+    # fija el controlador instalado (psycopg 3) para no depender de cuál
+    # elija por defecto cada versión de SQLAlchemy.
+    for prefix in ("postgresql://", "postgres://"):
+        if database_url.startswith(prefix):
+            database_url = "postgresql+psycopg://" + database_url[len(prefix):]
+    is_sqlite = database_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    # REN-03: pool acotado y con comprobación previa (una conexión cerrada por
+    # el proveedor no llega a la petición). SEG-11: `hide_parameters` evita
+    # que un error SQL escriba datos personales en el registro.
+    options = {} if is_sqlite else settings.db_pool_settings()
+    engine = create_engine(
+        database_url, connect_args=connect_args, future=True, hide_parameters=True, **options
+    )
     factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
     # Se expone el engine como atributo propio (en vez de obligar a leer
     # `factory.kw["bind"]`, un detalle interno de `sessionmaker`) para

@@ -29,6 +29,7 @@ const quickState = {
 
 const OPTION_LETTERS = "ABCDEF";
 const JOIN_CODE_STORAGE = "aula-join-code";
+const LIVE_ACTIVITY_STORAGE = "aula-live-activity";
 
 // --------------------------------------------------------------------------
 // Enlace del QR: /?actividad=CÓDIGO
@@ -49,6 +50,24 @@ const JOIN_CODE_STORAGE = "aula-join-code";
 
 function pendingJoinCode() {
   return sessionStorage.getItem(JOIN_CODE_STORAGE) || "";
+}
+
+// Quiz en vivo en curso: permite volver solo a la partida si se recarga la
+// página. Se guarda en la pestaña, junto con la cuenta que participa.
+function rememberLiveActivity(activity) {
+  if (!activity) sessionStorage.removeItem(LIVE_ACTIVITY_STORAGE);
+  else sessionStorage.setItem(LIVE_ACTIVITY_STORAGE, JSON.stringify({
+    id: activity.id, title: activity.title, user: state.authenticatedUser?.id,
+  }));
+}
+
+function pendingLiveActivity() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(LIVE_ACTIVITY_STORAGE) || "null");
+    return saved && saved.user === state.authenticatedUser?.id ? saved : null;
+  } catch {
+    return null;
+  }
 }
 
 function clearPendingJoinCode() {
@@ -744,6 +763,16 @@ function resetStudentJoin() {
 function openStudentActivityView() {
   loadStudentSubmissions();
   const code = pendingJoinCode();
+  if (!code && !quickState.joined) {
+    // Ya está en una partida: volver a esta vista no pide el código otra vez.
+    if (liveState.student) return;
+    const live = pendingLiveActivity();
+    if (live) {
+      $("#student-join-form").hidden = true;
+      startStudentLive(live);
+      return;
+    }
+  }
   if (code && !quickState.joined) {
     $("#student-join-code").value = code;
     joinActivity(code);

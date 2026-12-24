@@ -190,7 +190,9 @@ class LoginRequest(BaseModel):
 
 
 class PasswordChangeRequest(BaseModel):
-    new_password: str = Field(..., min_length=12, max_length=1024)
+    new_password: str = Field(..., min_length=8, max_length=1024)
+    # SEG-06: obligatoria salvo en el cambio forzado del primer ingreso.
+    current_password: Optional[str] = Field(None, min_length=1, max_length=1024)
 
 
 class AuthenticatedUserResponse(BaseModel):
@@ -1384,7 +1386,8 @@ class LiveTeacherStateResponse(BaseModel):
     distribution: Optional[List[int]] = None
     text_answers: List[dict] = Field(default_factory=list)
     leaderboard: List[LiveRankingRow]
-    result_email_status: Optional[Literal[
+    result_email_status: Optional[
+        Literal["queued",
         "disabled", "already_sent", "sent", "partial_failure", "failed", "no_recipients"
     ]] = None
     result_emails_sent: int = 0
@@ -1420,6 +1423,12 @@ class LiveStudentStateResponse(BaseModel):
     participant_count: int
     podium: List[LiveRankingRow]
     leaderboard: List[LiveStudentRankingRow] = Field(default_factory=list)
+
+
+class LiveAdvanceRequest(BaseModel):
+    """Lo que mostraba la pantalla del docente al pulsar el botón."""
+    from_phase: Optional[LivePhase] = None
+    from_position: Optional[int] = None
 
 
 class LiveAnswerRequest(BaseModel):

@@ -46,6 +46,10 @@ class MaterialFormatError(ValueError):
     """El documento no está soportado, es inválido o no se puede extraer."""
 
 
+class MaterialQuotaExceededError(ValueError):
+    """CFG-04 (H-018): el curso alcanzó su cuota de almacenamiento."""
+
+
 class CourseMaterialNotFoundError(LookupError):
     """El material solicitado no existe dentro del curso indicado."""
 
@@ -73,6 +77,7 @@ class CourseMaterialService:
         clean_topic = self._clean_optional_label(topic, "tema")
         with self._uow_factory() as uow:
             self._validate_course_and_session(uow, course_id, class_session_id)
+            self._check_quota(uow, course_id, len(file_data))
             material = uow.course_materials.create(
                 course_id=course_id,
                 class_session_id=class_session_id,
@@ -103,6 +108,7 @@ class CourseMaterialService:
         clean_file_name, content_type, extracted_text = self._prepare_file(file_name, file_data)
         with self._uow_factory() as uow:
             self._require_course(uow, course_id)
+            self._check_quota(uow, course_id, len(file_data), replacing=material_id)
             material = uow.course_materials.replace_file(
                 course_id=course_id,
                 material_id=material_id,
@@ -127,6 +133,20 @@ class CourseMaterialService:
                     f"El material {material_id} no existe en el curso {course_id}."
                 )
             uow.commit()
+
+    @staticmethod
+    def _check_quota(uow: UnitOfWork, course_id: int, incoming: int, replacing: Optional[int] = None) -> None:
+        from src import settings
+
+        used = sum(
+            m.size_bytes for m in uow.course_materials.list_by_course(course_id) if m.id != replacing
+        )
+        quota = settings.materials_quota_bytes()
+        if used + incoming > quota:
+            raise MaterialQuotaExceededError(
+                f"El curso alcanzó su cuota de materiales ({quota // (1024 * 1024)} MB). "
+                "Elimina documentos que ya no uses o solicita una ampliación."
+            )
 
     @staticmethod
     def _require_course(uow: UnitOfWork, course_id: int) -> None:

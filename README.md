@@ -1,5 +1,7 @@
 # Project X - El Lobo Feroz
 
+> Para instalar, desplegar o dar contexto a un asistente de programación: [`DOCS/00_LEER_PRIMERO.md`](DOCS/00_LEER_PRIMERO.md).
+
 ## 1\. Cómo leer este proyecto (orden recomendado)
 
 \---
@@ -114,7 +116,7 @@ asociado al ciclo; la matrícula y edición individual siguen disponibles.
   registro manual). Las cuentas nuevas se crean con el código como contraseña
   inicial; en la base de datos se almacena únicamente su hash PBKDF2, nunca el
   texto de la contraseña. El estudiante debe elegir una contraseña personal
-  (mínimo 12 caracteres) al primer ingreso. La importación reutiliza una cuenta
+  (mínimo 8 caracteres) al primer ingreso. La importación reutiliza una cuenta
   por correo o por código cuando existe, sin cambiar su contraseña; también
   crea y asocia cuentas para matrículas históricas que aún no tengan una al
   iniciar la aplicación. La vista de administrador permite registrar cuentas
@@ -170,7 +172,8 @@ python3 -m venv .venv (o python -m venv .venv )
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
 # Git Bash: source .venv/Scripts/activate
-pip install -r requirements.txt
+pip install -r requirements.txt        # producción: solo este archivo
+pip install -r requirements-dev.txt    # pruebas y herramientas, en una orden aparte
 ```
 
 ### 3.2. Correr los tests (recomendado como primer paso)
@@ -221,7 +224,7 @@ export ADMIN_PASSWORD
 python scripts/init_db.py
 ```
 
-Ingresa una contraseña de al menos 12 caracteres cuando `read` la solicite.
+Ingresa una contraseña de al menos 8 caracteres cuando `read` la solicite.
 La aplicación guarda un hash y nunca registra la contraseña. Si ya existe
 cualquier cuenta Administrador, las variables se ignoran y los reinicios no
 cambian ni restablecen sus credenciales. Ambas variables deben configurarse
@@ -235,8 +238,9 @@ El acceso al panel requiere iniciar sesión con `ADMIN_USERNAME` y la contraseñ
 ingresada durante el aprovisionamiento. El Administrador registra docentes
 desde **Gestión de docentes** con DNI, apellidos, nombres, teléfono, correo y,
 de forma opcional, cursos asignados (HU-A8). El usuario del docente es su DNI
-y su contraseña inicial es igual al usuario (HU-A4); se guarda solo su hash y
-el docente debe cambiarla al primer ingreso. El campo **Usuario** solo se
+y su contraseña inicial es temporal y aleatoria: se muestra una vez, vence a las
+72 horas y debe cambiarla al primer ingreso. `TEACHER_INITIAL_PASSWORD=username`
+recupera el comportamiento de HU-A4 (contraseña igual al usuario). El campo **Usuario** solo se
 llena para conservar un usuario distinto en cuentas anteriores. Desde el
 directorio puede modificar sus datos, restablecer su contraseña o
 deshabilitar/habilitar su cuenta. Deshabilitar revoca su sesión y bloquea
@@ -544,7 +548,7 @@ La animación se implementa con SVG/CSS nativos, sin dependencias adicionales.
 El envío de resultados por correo está desactivado por defecto. Para habilitar
 el SMTP seguro configura `LIVE_RESULTS_EMAILS_ENABLED=true`, `SMTP_HOST`,
 `SMTP_PORT`, `SMTP_USERNAME` y `SMTP_PASSWORD` en el entorno del servidor. El
-remitente es **Lobo Feroz <loboferez.notificaciones@gmail.com>**; para Gmail
+remitente es **Lobo Feroz <remitente@example.com>**; para Gmail
 usa una contraseña de aplicación, no la contraseña normal. Al cerrar un quiz,
 reciben correo todas las matrículas activas del curso con email registrado,
 incluidas las personas que no respondieron: su puntaje será 0 y el mensaje las
@@ -721,37 +725,16 @@ cuadra exactamente con lo esperado — ninguna actualización se perdió.
 
 \---
 
-## 5\. Despliegue (Render)
+## 5\. Despliegue
 
-`render.yaml` está listo. Deploy manual, en cinco pasos:
+El proyecto no depende de un proveedor: hay `Dockerfile`, `docker-compose.yml` (servidor propio con
+PostgreSQL) y `render.yaml`. La guía completa está en [`DOCS/`](DOCS/00_LEER_PRIMERO.md). Puntos esenciales:
 
-1. Subí el código a GitHub.
-2. En Render: **New → Blueprint**, apuntá al repo. Render lee `render.yaml`
-   y crea el web service y el Postgres.
-3. esperá el deploy. Cuando termine, abrí `https://<nombre>.onrender.com`.
-4. Verificá contra PostgreSQL (ver más abajo).
-5. Listo: `/docs` tiene la documentación interactiva de la API.
-
-**Por qué PostgreSQL y no SQLite en el despliegue.** El plan `free` de Render
-monta el sistema de archivos como efímero: cada deploy, cada reinicio y cada
-cambio de máquina borra el archivo SQLite. Con el curso y las participaciones
-dentro, eso es perder todos los datos. El Postgres del plan `free` (100 MB)
-alcanza de sobra para una cátedra.
-
-**Verificación tras el deploy.** Los tests del proyecto corren todos sobre
-SQLite, y hay diferencias entre motores que solo aparecen al ejecutar. Para
-cubrir las que importan:
-
-```bash
-# desde Render Shell, o desde tu máquina con la Internal Database URL
-python scripts/check_postgres.py
-```
-
-Comprueba los tres puntos donde SQLite miente: índices parciales (la sintaxis
-`WHERE anulada = false` es de Postgres; la de SQLite es `= 0`), `DateTime` con
-timezone (Postgres devuelve datetimes con `tzinfo`, SQLite devuelve naive) y
-booleanos. **No lo ejecutes si no hay URL de Postgres: el script sale con
-código 2 y lo dice, en vez de dar un "OK" sin haber comprobado nada.**
+* En producción `PUBLIC_BASE_URL` (https) es obligatoria. Para trabajo local: `APP_ENV=development`.
+* Todas las variables están comentadas en `.env.example`. Los secretos van en el gestor del hosting.
+* La base PostgreSQL gratuita de Render **se elimina a los 30 días**: usar una que no caduque.
+* Copias: `scripts/backup_db.sh` y `scripts/restore_db.sh`. Administradores: `scripts/create_admin.py`.
+* Tras publicar: `python scripts/verificar_despliegue.py https://dominio`.
 
 ---
 
@@ -780,41 +763,21 @@ alarma de tonos alternos, más fuerte y marcada, al llegar al máximo. El reloj
 se puede pausar, reanudar o reiniciar.
 Este flujo aún no guarda la duración real de cada exposición en el historial.
 
-## 7\. De aquí a producción real: qué falta
+## 7\. Seguridad y rendimiento: estado y pendientes
 
-Este proyecto es un backend funcionalmente completo y probado, pero
-antes de exponerlo a usuarios reales en internet, considera agregar:
+Incorporado: contraseñas con Argon2id y claves temporales con vencimiento, límite de intentos que no permite
+bloquear a otra persona, cierre de sesión por inactividad, cabeceras y CSP, verificación de origen, tamaño máximo
+de petición, historial de cambios de nota (`grade_audit`), registro de eventos (`lobo.auditoria`), selección
+idempotente y quiz en vivo servido desde memoria. Ajustes en `src/settings.py`.
 
-* **Migraciones de esquema (Alembic):** hoy `scripts/init\_db.py` usa
-`Base.metadata.create\_all(...)`, que crea tablas que faltan pero no
-sabe migrar cambios sobre una base con datos reales (agregar una
-columna, por ejemplo). Como parche mínimo, `bootstrap.py` agrega
-al arrancar las columnas nuevas del Sprint 1 (`students.active`,
-`class_sessions.session_date`/`topic`) a bases anteriores; cualquier
-cambio futuro debería pasar a Alembic. Alembic es la herramienta estándar de
-SQLAlchemy para esto.
-* **Autenticación/autorización:** la API no valida identidades ni roles.
-El selector Profesor/Administrador del panel solo cambia el rol visible
-localmente; no concede permisos de seguridad. No expongas la API a internet
-sin añadir autenticación real.
-* **Paginación:** `GET /courses/{id}/students` y `/students/{id}/history`
-devuelven todo de una vez; con cursos grandes o historiales largos
-convendría paginar.
-* **Rate limiting / validación de tamaño de curso:** para proteger el
-servicio de solicitudes de `k` o `present\_student\_ids` absurdamente
-grandes.
-* **Observabilidad:** hoy solo hay logging básico vía el `EventBus`
-(`logging\_subscriber`); en producción real conviene métricas
-(Prometheus/Grafana) y tracing distribuido si el sistema crece.
-* **Índices de base de datos** explícitos sobre columnas de búsqueda
-frecuente (`selection\_events.student\_id`, `students.course\_id`) si el
-volumen de datos crece mucho — hoy dependen de las claves foráneas por
-defecto del motor.
+Pruebas: `pytest` (funcionales, seguridad y matriz de autorización) y `pruebas_estres/` (quiz con 50 estudiantes,
+Locust, condiciones de carrera, navegador y actualización de bases anteriores).
 
-Ninguno de estos puntos cambia la arquitectura (capas, patrones,
-contratos) descrita en este README: son extensiones sobre la misma base.
+Pendiente: migraciones con Alembic (hoy las columnas nuevas se agregan al arrancar), segundo factor para
+administradores y almacenamiento de documentos fuera de la base. La memoria de sesiones y del quiz es propia de
+cada proceso: desplegar con un solo proceso.
 
-\---
+---
 
 ## 8\. Estructura completa del proyecto
 

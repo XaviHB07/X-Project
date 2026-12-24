@@ -75,10 +75,16 @@ def anon(app_env):
 def student_client(app, ref, password=None):
     """Inicia sesión como estudiante (clave inicial = código) y fija clave definitiva."""
     c = TestClient(app)
-    new_pw = f"clave-{ref}-segura-1"
-    r = c.post("/auth/login", json={"username": ref, "password": new_pw})
-    if r.status_code == 200:
-        return c
+    new_pw = f"clave-{ref[::-1]}-segura-1"   # no puede contener el usuario (SEG-06)
+    # U001 ya fijó otra clave en test_09_2; el estudiante seleccionado es aleatorio,
+    # así que se prueban las dos claves definitivas posibles antes de la inicial.
+    for known in (new_pw, "clave-alumno-segura-1"):
+        r = c.post("/auth/login", json={"username": ref, "password": known})
+        if r.status_code == 200:
+            return c
+    # A U002 se le restableció la clave en test_04_9: su clave vigente es la temporal.
+    if ref == "U002" and password is None:
+        password = STATE.get("u002_pass")
     r = c.post("/auth/login", json={"username": ref, "password": password or ref})
     assert r.status_code == 200, r.text
     ch = c.post("/auth/change-password", json={"new_password": new_pw})
@@ -217,12 +223,12 @@ class Test02Administrador:
             "email": "otro@uni.edu", "course_ids": [STATE["course_id"]]})
         assert r.status_code in (400, 409)
 
-    def test_02_10_docente_sin_cursos_permitido(self, admin):
+    def test_02_10_docente_sin_cursos_aceptado(self, admin):
+        # Desde el Sprint 6 (HU-C4) los cursos son opcionales al crear un docente.
         r = admin.post("/admin/teachers", json={
             "username": "sin.curso", "full_name": "Sin Curso", "dni": "11112222",
             "email": "sc@uni.edu", "course_ids": []})
-        assert r.status_code == 201
-        assert r.json()["course_ids"] == []
+        assert r.status_code == 201 and r.json()["course_ids"] == []
 
     def test_02_11_listar_y_editar_docente(self, admin):
         need("teacher_id")
@@ -746,7 +752,7 @@ class Test09Estudiante:
         mine = [x for x in h if x["id"] == STATE["part_a"]["id"]]
         assert len(mine) == 1
         assert mine[0]["grade_visible"] is False
-        assert "score" not in mine[0]                         # el backend NO devuelve la nota
+        assert "score" not in mine[0] and "comment" not in mine[0]   # el backend NO devuelve la nota
         assert "4.5" not in c.get("/student/history").text
         assert mine[0]["difficulty"] == 4 and mine[0]["question"] == "¿Qué es una derivada?"
         STATE["student_a_ref"] = ref
@@ -775,8 +781,8 @@ class Test09Estudiante:
 
     def test_09_10_alumno_no_ve_participaciones_de_otro(self, app_env):
         need("part_b", "student_b")
-        ref_a = STATE["student_a_ref"]
-        c = demo_history_student_client(app_env["app"], ref_a)
+        ref_a = next(k for k, v in STATE["students"].items() if v == STATE["student_a"])
+        c = student_client(app_env["app"], ref_a)
         ids = [x["id"] for x in c.get("/student/history").json()]
         assert STATE["part_b"]["id"] not in ids
 

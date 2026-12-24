@@ -628,8 +628,16 @@ class SqlAlchemyStudentAccountRepository(StudentAccountRepository):
             active=row.active,
         )
 
+    def has_enrollments_outside_course(self, account_id: int, course_id: int) -> bool:
+        return self._session.execute(
+            select(StudentORM.id)
+            .where(StudentORM.user_id == account_id, StudentORM.course_id != course_id)
+            .limit(1)
+        ).first() is not None
+
     def create_student(
-        self, username: str, full_name: str, email: Optional[str], password_hash: str
+        self, username: str, full_name: str, email: Optional[str], password_hash: str,
+        temp_password_expires_at: Optional[datetime] = None,
     ) -> StudentAccount:
         role_id = self._session.execute(
             select(RoleORM.id).where(RoleORM.name == "estudiante")
@@ -640,6 +648,7 @@ class SqlAlchemyStudentAccountRepository(StudentAccountRepository):
             email=email,
             password_hash=password_hash,
             must_change_password=True,
+            temp_password_expires_at=temp_password_expires_at,
             role_id=role_id,
         )
         self._session.add(row)
@@ -1049,6 +1058,29 @@ class SqlAlchemyDecisionRunRepository(DecisionRunRepository):
             request_id=row.request_id,
         )
 
+    def find_by_request(self, class_session_id: int, request_id: str):
+        row = self._session.execute(
+            select(DecisionRunORM)
+            .where(
+                DecisionRunORM.class_session_id == class_session_id,
+                DecisionRunORM.request_id == request_id,
+            )
+            .order_by(DecisionRunORM.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        events = self._session.execute(
+            select(SelectionEventORM.student_id, SelectionEventORM.selected)
+            .where(SelectionEventORM.decision_run_id == row.id)
+            .order_by(SelectionEventORM.id)
+        ).all()
+        return (
+            self.get(row.id),
+            [student_id for student_id, _ in events],
+            [student_id for student_id, selected in events if selected],
+        )
+
     def get(self, decision_run_id: int) -> Optional[DecisionRun]:
         row = self._session.get(DecisionRunORM, decision_run_id)
         if row is None:
@@ -1171,6 +1203,16 @@ class SqlAlchemyParticipationRepository(ParticipationRepository):
             ).scalars()
         )
         submitted_ids = set(score_and_presence_by_student)
+        # H-030 (defensa adicional): solo se califican estudiantes del curso.
+        foreign = self._session.execute(
+            select(StudentORM.id).where(
+                StudentORM.id.in_(list(submitted_ids)), StudentORM.course_id != course_id
+            )
+        ).first() if submitted_ids else None
+        if foreign is not None:
+            raise InvalidParticipationStudentError(
+                "Algún estudiante no pertenece al curso de esta decisión."
+            )
         if submitted_ids != selected_ids:
             raise InvalidParticipationStudentError(
                 "Registra exactamente a todos los estudiantes seleccionados en esta decisión."
@@ -1575,6 +1617,19 @@ class SqlAlchemyStudentReviewRequestRepository(StudentReviewRequestRepository):
             created_at=request.created_at,
             updated_at=request.updated_at,
         )
+
+    def has_open_request(
+        self, student_user_id: int, participation_id: Optional[int], evaluation_result_id: Optional[int]
+    ) -> bool:
+        query = select(StudentReviewRequestORM.id).where(
+            StudentReviewRequestORM.student_user_id == student_user_id,
+            StudentReviewRequestORM.status.in_(("pending", "in_review")),
+        )
+        if participation_id is not None:
+            query = query.where(StudentReviewRequestORM.participation_id == participation_id)
+        else:
+            query = query.where(StudentReviewRequestORM.evaluation_result_id == evaluation_result_id)
+        return self._session.execute(query.limit(1)).first() is not None
 
     def create_for_visible_target(
         self,

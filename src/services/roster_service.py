@@ -9,7 +9,7 @@ from typing import Callable, List, Optional
 
 from src.domain.entities import Student
 from src.repositories.interfaces import UnitOfWork
-from src.services.auth_service import ROLE_STUDENT, hash_initial_student_password
+from src.services.auth_service import ROLE_STUDENT, hash_temporary_password, new_initial_password
 from src.services.errors import CourseNotFoundError, StudentNotFoundError
 from src.services.roster_import import RowError, parse_roster_xlsx
 
@@ -128,12 +128,13 @@ class RosterService:
                     else None
                 ) or uow.student_accounts.get_by_username(row.external_ref)
                 if account is None:
-                    temporary_password = row.external_ref
+                    temporary_password, temp_expires = new_initial_password(row.external_ref)
                     account = uow.student_accounts.create_student(
                         username=row.external_ref,
                         full_name=row.display_name,
                         email=email,
-                        password_hash=hash_initial_student_password(temporary_password),
+                        password_hash=hash_temporary_password(temporary_password),
+                        temp_password_expires_at=temp_expires,
                     )
                     result.created_accounts.append(
                         {
@@ -144,7 +145,11 @@ class RosterService:
                             "temporary_password": temporary_password,
                         }
                     )
-                elif account.username != row.external_ref:
+                elif account.username != row.external_ref and not (
+                    # H-005: no se renombra una cuenta con matrículas en otros
+                    # cursos; la matrícula se vincula y el usuario se conserva.
+                    uow.student_accounts.has_enrollments_outside_course(account.id, course_id)
+                ):
                     account = uow.student_accounts.update_username(
                         account.id, row.external_ref
                     )

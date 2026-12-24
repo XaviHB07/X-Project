@@ -34,7 +34,10 @@ Igual que `AuthService`, trabaja con la sesión de SQLAlchemy directamente.
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
+import threading
+import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, List, Optional, Sequence
@@ -147,6 +150,10 @@ def is_scored(question) -> bool:
     return bool(correct_set(question) if question.options else question.accepted_answers)
 
 
+class _NotInMemory(Exception):
+    """El dato no está en memoria: hay que consultar la base (en otro hilo)."""
+
+
 class QuickActivityService:
     def __init__(
         self,
@@ -155,6 +162,166 @@ class QuickActivityService:
     ):
         self._session_factory = session_factory
         self._clock = clock
+        # REN-02 (H-012): memoria de corta duración para el sondeo del quiz en
+        # vivo. Con 50 estudiantes consultando cada 1,5 s, el estado de la
+        # actividad es el mismo para todos: se lee de la base como máximo dos
+        # veces por segundo en lugar de una vez por estudiante.
+        # `QUIZ_CACHE_MS=0` la desactiva.
+        try:
+            self._cache_ttl = max(0, int(os.environ.get("QUIZ_CACHE_MS", "500"))) / 1000.0
+        except ValueError:
+            self._cache_ttl = 0.5
+        self._mem: dict = {}
+        self._locks: dict = {}
+        self._versions: dict = {}
+        self._roster_version = 0
+        self._advance_lock = threading.Lock()
+        self._swept = time.monotonic()
+        self._locks_guard = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Memoria de corta duración (REN-02)
+    # ------------------------------------------------------------------
+    _STALE_LIMIT = 2.0   # segundos que se admite un dato vencido mientras otro hilo lo renueva
+
+    def _cached(self, key: tuple, ttl: float, loader, memory_only: bool = False):
+        """Devuelve el valor en memoria o lo carga. Solo un hilo renueva cada
+        clave: sin esto, con el servidor cargado, todas las peticiones
+        encontraban el dato vencido y consultaban la base a la vez."""
+        if self._cache_ttl <= 0:
+            if memory_only:
+                raise _NotInMemory()
+            return loader()
+        hit = self._mem.get(key)
+        age = time.monotonic() - hit[0] if hit is not None else None
+        if hit is not None and age < ttl:
+            return hit[1]
+        with self._locks_guard:
+            lock = self._locks.setdefault(key, threading.Lock())
+        if memory_only:
+            if hit is not None and age < ttl + self._STALE_LIMIT and lock.locked():
+                return hit[1]
+            raise _NotInMemory()
+        if not lock.acquire(blocking=False):
+            if hit is not None and age < ttl + self._STALE_LIMIT:
+                return hit[1]
+            lock.acquire()
+        try:
+            hit = self._mem.get(key)      # otro hilo pudo renovarlo durante la espera
+            if hit is not None and time.monotonic() - hit[0] < ttl:
+                return hit[1]
+            version = (self._versions.get(key[1], 0), self._roster_version)
+            value = loader()              # si lanza una excepción, no se guarda nada
+            if (self._versions.get(key[1], 0), self._roster_version) == version:
+                # Si la actividad cambió durante la lectura, no se guarda un dato viejo.
+                if len(self._mem) > 20000:
+                    self._mem.clear()
+                    self._locks.clear()
+                self._mem[key] = (time.monotonic(), value)
+            return value
+        finally:
+            lock.release()
+            self._sweep()
+
+    _SWEEP_AGE = 125.0   # mayor que el vencimiento más largo (119 s) más el margen
+
+    def _sweep(self) -> None:
+        """Libera lo vencido una vez por minuto: los registros de los
+        cuestionarios terminados no deben permanecer en memoria."""
+        now = time.monotonic()
+        if now - self._swept < 60:
+            return
+        self._swept = now
+        with self._locks_guard:
+            for key, hit in list(self._mem.items()):
+                if now - hit[0] > self._SWEEP_AGE:
+                    self._mem.pop(key, None)
+            for key in [k for k, lock in self._locks.items() if k not in self._mem and not lock.locked()]:
+                self._locks.pop(key, None)
+
+    def forget_student(self, student_id: int) -> None:
+        """La matrícula cambió (retiro, reincorporación): el registro en
+        memoria se descarta para que el acceso se vuelva a comprobar ya."""
+        self._roster_version += 1
+        for key, hit in list(self._mem.items()):
+            if key[0] == "resp" and hit[1].student_id == student_id:
+                self._mem.pop(key, None)
+
+    def _forget(self, key: tuple) -> None:
+        self._versions[key[1]] = self._versions.get(key[1], 0) + 1
+        if key[0] == "board":       # la clave incluye además pregunta y fase
+            for k in [k for k in list(self._mem) if k[:2] == key]:
+                self._mem.pop(k, None)
+        self._mem.pop(key, None)
+
+    def _forget_activity(self, activity_id: int) -> None:
+        """La actividad cambió (pregunta nueva, cierre...). Los registros de
+        los estudiantes NO cambian al avanzar: se conservan. Borrarlos hacía
+        que los 50 consultaran la base a la vez justo al abrir la pregunta."""
+        self._versions[activity_id] = self._versions.get(activity_id, 0) + 1
+        for key in [k for k in list(self._mem) if k[1] == activity_id and k[0] != "resp"]:
+            self._mem.pop(key, None)
+
+    def _live_participant_cached(self, student_user_id: int, activity_id: int, memory_only: bool = False):
+        """Actividad (compartida entre todos los estudiantes, 0,5 s) y registro
+        del propio estudiante (se invalida al unirse y al responder)."""
+        def load_activity():
+            with self._session_factory() as session:
+                activity = session.execute(
+                    select(QuickActivityORM)
+                    .where(QuickActivityORM.id == activity_id)
+                    .options(selectinload(QuickActivityORM.questions))
+                ).scalar_one_or_none()
+            if activity is None or activity.mode != MODE_LIVE:
+                raise QuickActivityNotFoundError("Quiz en vivo no encontrado.")
+            return activity
+
+        activity = self._cached(("act", activity_id), self._cache_ttl, load_activity, memory_only)
+
+        def load_response():
+            with self._session_factory() as session:
+                enrollment = session.execute(
+                    select(StudentORM).where(
+                        StudentORM.user_id == student_user_id,
+                        StudentORM.course_id == activity.course_id,
+                        StudentORM.active.is_(True),
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if enrollment is None:
+                    raise NotEnrolledInCourseError("No estás matriculado en el curso de este quiz.")
+                response = session.execute(
+                    select(QuickActivityResponseORM)
+                    .where(
+                        QuickActivityResponseORM.activity_id == activity.id,
+                        QuickActivityResponseORM.student_id == enrollment.id,
+                    )
+                    .options(selectinload(QuickActivityResponseORM.answers))
+                    .limit(1)
+                ).scalar_one_or_none()
+            if response is None:
+                raise NotEnrolledInCourseError("Primero únete al quiz con su código.")
+            return response
+
+        response = self._cached(("resp", activity_id, student_user_id),
+            # Vencimientos repartidos, para que no se renueven todos a la vez.
+            60.0 + student_user_id % 60, load_response, memory_only)
+        return activity, response
+
+    def _leaderboard_cached(self, activity: QuickActivityORM, phase: str, memory_only: bool = False) -> List[dict]:
+        def load():
+            with self._session_factory() as session:
+                return self._leaderboard(session, activity)
+        return self._cached(("board", activity.id, activity.live_position, phase), 3.0, load, memory_only)
+
+    def _participant_count_cached(self, activity_id: int, memory_only: bool = False) -> int:
+        def load():
+            with self._session_factory() as session:
+                return int(session.execute(
+                    select(func.count(QuickActivityResponseORM.id)).where(
+                        QuickActivityResponseORM.activity_id == activity_id
+                    )
+                ).scalar_one())
+        return self._cached(("count", activity_id), 1.0, load, memory_only)
 
     # ------------------------------------------------------------------
     # Docente: preparación y publicación (base de HU-Q1 / HU-Q2)
@@ -250,7 +417,16 @@ class QuickActivityService:
                 .options(selectinload(QuickActivityORM.questions))
                 .order_by(QuickActivityORM.created_at.desc(), QuickActivityORM.id.desc())
             ).scalars().all()
-            return [self._teacher_view(session, activity) for activity in activities]
+            # REN-05: un solo conteo agrupado para toda la lista.
+            counts = dict(session.execute(
+                select(QuickActivityResponseORM.activity_id, func.count(QuickActivityResponseORM.id))
+                .join(QuickActivityORM, QuickActivityORM.id == QuickActivityResponseORM.activity_id)
+                .where(QuickActivityORM.course_id == course_id)
+                .group_by(QuickActivityResponseORM.activity_id)
+            ).all())
+            return [
+                self._teacher_view(session, activity, counts.get(activity.id, 0)) for activity in activities
+            ]
 
     def get(self, course_id: int, activity_id: int) -> dict:
         with self._session_factory() as session:
@@ -300,6 +476,7 @@ class QuickActivityService:
             elif allow_multiple_responses is not None:
                 activity.allow_multiple_responses = bool(allow_multiple_responses)
             session.commit()
+            self._forget_activity(activity.id)
             return self._teacher_view(session, activity)
 
     def close(self, course_id: int, activity_id: int) -> dict:
@@ -311,6 +488,7 @@ class QuickActivityService:
                 if activity.mode == MODE_LIVE:
                     activity.live_phase = "finished"
                 session.commit()
+                self._forget_activity(activity.id)
             return self._teacher_view(session, activity)
 
     def responses(self, course_id: int, activity_id: int) -> dict:
@@ -518,6 +696,9 @@ class QuickActivityService:
                         session.commit()
                     except IntegrityError:
                         session.rollback()
+                    self._forget(("resp", activity.id, student_user_id))
+                    self._forget(("count", activity.id))
+                    self._forget(("board", activity.id))
                 return self._student_view(session, activity, previous)
             if previous and not activity.allow_multiple_responses:
                 raise AlreadyRespondedError(
@@ -825,14 +1006,26 @@ class QuickActivityService:
             raise QuickActivityStateError("Esta actividad es un test, no un quiz en vivo.")
         return activity
 
-    def live_advance(self, course_id: int, activity_id: int) -> dict:
+    def live_advance(
+        self, course_id: int, activity_id: int,
+        from_phase: Optional[str] = None, from_position: Optional[int] = None,
+    ) -> dict:
         """Botón del docente: sala de espera → pregunta 1 → resultados de la
-        pregunta → pregunta 2 → … → podio final."""
-        with self._session_factory() as session:
+        pregunta → pregunta 2 → … → podio final.
+
+        `from_phase` y `from_position` indican lo que mostraba la pantalla al
+        pulsar. Si el quiz ya cambió (el tiempo se agotó en ese instante, doble
+        pulsación u otra pantalla abierta), no se avanza: se devuelve el estado
+        actual. Sin ellos se avanza siempre."""
+        with self._advance_lock, self._session_factory() as session:
             activity = self._live_activity(session, course_id, activity_id)
             if activity.status == "draft":
                 raise QuickActivityStateError("Publica el quiz antes de iniciarlo.")
             phase = self._effective_phase(activity)
+            if from_phase is not None and (from_phase, from_position or 0) != (
+                phase, activity.live_position or 0
+            ):
+                return self._teacher_live_state(session, activity)
             if phase == "finished":
                 raise QuickActivityStateError("El quiz ya terminó.")
             now = self._clock()
@@ -854,6 +1047,7 @@ class QuickActivityService:
                 activity.status = "closed"
                 activity.closed_at = now
             session.commit()
+            self._forget_activity(activity.id)
             return self._teacher_live_state(session, activity)
 
     def live_state_for_teacher(self, course_id: int, activity_id: int) -> dict:
@@ -861,75 +1055,80 @@ class QuickActivityService:
             activity = self._live_activity(session, course_id, activity_id)
             return self._teacher_live_state(session, activity)
 
-    def live_state_for_student(self, student_user_id: int, activity_id: int) -> dict:
-        with self._session_factory() as session:
-            activity, response = self._live_participant(session, student_user_id, activity_id)
-            phase = self._effective_phase(activity)
-            question = self._current_question(activity) if phase in ("question", "reveal") else None
-            mine = None
-            if question is not None:
-                mine = next((a for a in response.answers if a.question_id == question.id), None)
-            reveal = phase in ("reveal", "finished")
-            # El ranking solo se calcula al cerrar cada pregunta: durante la
-            # pregunta basta el conteo, y así cada consulta (una por segundo
-            # por estudiante) es liviana.
-            if reveal:
-                board = self._leaderboard(session, activity)
-                participant_count = len(board)
-            else:
-                board = []
-                participant_count = int(session.execute(
-                    select(func.count(QuickActivityResponseORM.id)).where(
-                        QuickActivityResponseORM.activity_id == activity.id
-                    )
-                ).scalar_one())
-            my_row = next((row for row in board if row["student_id"] == response.student_id), None)
-            return {
-                "activity_id": activity.id,
-                "title": activity.title,
-                "phase": phase,
-                "finished_at": _utc(activity.closed_at) if phase == "finished" else None,
-                "server_time": _utc(self._clock()),
-                "position": activity.live_position,
-                "question_count": len(activity.questions),
-                "question_seconds": activity.question_seconds,
-                "remaining_ms": self._remaining_ms(activity) if phase == "question" else 0,
-                "question": None if question is None else {
-                    "id": question.id,
-                    "position": question.position,
-                },
-                "option_count": len(question.options or []) if question is not None else None,
-                "answered": mine is not None,
-                "kind": None if question is None else "choice" if question.options else "open",
-                "pick_count": len(correct_set(question)) if question is not None else None,
-                "selected_options": selected_set(mine) if mine else [],
-                "answer_text": mine.answer_text if mine else None,
-                "correct_options": correct_set(question) if (question and reveal) else [],
-                "accepted_answers": (question.accepted_answers or []) if (question and reveal) else [],
-                "selected_option": mine.selected_option if mine else None,
-                # La respuesta correcta y el puntaje solo se muestran al cerrar
-                # la pregunta, para que no circulen mientras otros responden.
-                "correct_option": question.correct_option if (question and reveal) else None,
-                "is_correct": mine.is_correct if (mine and reveal) else None,
-                "points": mine.points if (mine and reveal) else None,
-                "total_points": my_row["points"] if (my_row and reveal) else None,
-                "rank": my_row["rank"] if (my_row and reveal) else None,
-                "participant_count": participant_count,
-                "podium": [
-                    row for row in board if row["points"] > 0
-                ][:3] if phase == "finished" else [],
-                "leaderboard": [
-                    {
-                        "rank": row["rank"],
-                        "student_name": row["student_name"],
-                        "points": row["points"],
-                        "correct": row["correct"],
-                        "incorrect": row["incorrect"],
-                        "unanswered": row["unanswered"],
-                    }
-                    for row in board
-                ] if phase == "finished" else [],
-            }
+    def live_state_from_memory(self, student_user_id: int, activity_id: int) -> Optional[dict]:
+        """Estado del quiz sin tocar la base, o `None` si hay que consultarla.
+        No bloquea: puede llamarse desde el bucle de eventos."""
+        try:
+            return self.live_state_for_student(student_user_id, activity_id, memory_only=True)
+        except _NotInMemory:
+            return None
+
+    def live_state_for_student(
+        self, student_user_id: int, activity_id: int, memory_only: bool = False
+    ) -> dict:
+        activity, response = self._live_participant_cached(student_user_id, activity_id, memory_only)
+        phase = self._effective_phase(activity)
+        question = self._current_question(activity) if phase in ("question", "reveal") else None
+        mine = None
+        if question is not None:
+            mine = next((a for a in response.answers if a.question_id == question.id), None)
+        reveal = phase in ("reveal", "finished")
+        # El ranking solo se calcula al cerrar cada pregunta: durante la
+        # pregunta basta el conteo, y así cada consulta (una por segundo
+        # por estudiante) es liviana.
+        if reveal:
+            board = self._leaderboard_cached(activity, phase, memory_only)
+            participant_count = len(board)
+        else:
+            board = []
+            participant_count = self._participant_count_cached(activity.id, memory_only)
+        my_row = next((row for row in board if row["student_id"] == response.student_id), None)
+        return {
+            "activity_id": activity.id,
+            "title": activity.title,
+            "phase": phase,
+            "finished_at": _utc(activity.closed_at) if phase == "finished" else None,
+            "server_time": _utc(self._clock()),
+            "position": activity.live_position,
+            "question_count": len(activity.questions),
+            "question_seconds": activity.question_seconds,
+            "remaining_ms": self._remaining_ms(activity) if phase == "question" else 0,
+            "question": None if question is None else {
+                "id": question.id,
+                "position": question.position,
+            },
+            "option_count": len(question.options or []) if question is not None else None,
+            "answered": mine is not None,
+            "kind": None if question is None else "choice" if question.options else "open",
+            "pick_count": len(correct_set(question)) if question is not None else None,
+            "selected_options": selected_set(mine) if mine else [],
+            "answer_text": mine.answer_text if mine else None,
+            "correct_options": correct_set(question) if (question and reveal) else [],
+            "accepted_answers": (question.accepted_answers or []) if (question and reveal) else [],
+            "selected_option": mine.selected_option if mine else None,
+            # La respuesta correcta y el puntaje solo se muestran al cerrar
+            # la pregunta, para que no circulen mientras otros responden.
+            "correct_option": question.correct_option if (question and reveal) else None,
+            "is_correct": mine.is_correct if (mine and reveal) else None,
+            "points": mine.points if (mine and reveal) else None,
+            "total_points": my_row["points"] if (my_row and reveal) else None,
+            "rank": my_row["rank"] if (my_row and reveal) else None,
+            "participant_count": participant_count,
+            "podium": [
+                row for row in board if row["points"] > 0
+            ][:3] if phase == "finished" else [],
+            "leaderboard": [
+                {
+                    "rank": row["rank"],
+                    "student_name": row["student_name"],
+                    "points": row["points"],
+                    "correct": row["correct"],
+                    "incorrect": row["incorrect"],
+                    "unanswered": row["unanswered"],
+                }
+                for row in board
+            ] if phase == "finished" else [],
+        }
 
     def cumulative_live_ranking(
         self, course_id: int, student_user_id: Optional[int] = None
@@ -1311,8 +1510,12 @@ class QuickActivityService:
         answer_text: Optional[str] = None,
     ) -> dict:
         """Registra la respuesta a la pregunta en curso (una por pregunta)."""
+        # REN-02: las respuestas de toda la clase llegan en pocos segundos. La
+        # actividad y el registro del estudiante ya están en memoria (se
+        # invalidan al avanzar o cerrar), así que solo se escribe la respuesta.
+        # La restricción única de la base impide duplicados.
+        activity, response = self._live_participant_cached(student_user_id, activity_id)
         with self._session_factory() as session:
-            activity, response = self._live_participant(session, student_user_id, activity_id)
             phase = self._effective_phase(activity)
             question = self._current_question(activity)
             if phase != "question" or question is None:
@@ -1345,7 +1548,7 @@ class QuickActivityService:
             if elapsed_ms >= limit_ms:
                 raise QuickActivityStateError("Se acabó el tiempo de esta pregunta.")
             points = round(MAX_POINTS * (1 - (elapsed_ms / limit_ms) / 2)) if correct else 0
-            session.add(QuickActivityAnswerORM(
+            answer_row = QuickActivityAnswerORM(
                 response_id=response.id,
                 question_id=question.id,
                 selected_option=picks[0] if picks else None,
@@ -1355,12 +1558,20 @@ class QuickActivityService:
                 points=points,
                 response_ms=elapsed_ms,
                 answered_at=self._clock(),
-            ))
+            )
+            session.add(answer_row)
             try:
                 session.commit()
             except IntegrityError as exc:
                 session.rollback()
+                self._forget(("resp", activity_id, student_user_id))
                 raise AlreadyRespondedError("Ya respondiste esta pregunta.") from exc
+            except Exception:
+                self._forget(("resp", activity_id, student_user_id))
+                raise
+            # El registro en memoria se completa sin volver a leerlo.
+            session.expunge(answer_row)
+            response.answers.append(answer_row)
             return {
                 "question_id": question.id,
                 "selected_option": picks[0] if picks else None,
@@ -1433,7 +1644,7 @@ class QuickActivityService:
     def _teacher_live_state(self, session: Session, activity: QuickActivityORM) -> dict:
         phase = self._effective_phase(activity)
         question = self._current_question(activity) if phase in ("question", "reveal") else None
-        board = self._leaderboard(session, activity)
+        board = self._leaderboard_cached(activity, phase)
         answers = []
         if question is not None:
             answers = session.execute(
@@ -1510,7 +1721,8 @@ class QuickActivityService:
             raise ActivityNotAvailableError("El docente ya cerró esta actividad.")
         if activity.status != "published":
             raise ActivityNotAvailableError("La actividad todavía no está publicada.")
-        if _utc(activity.expires_at) is None or _utc(activity.expires_at) <= self._clock():
+        expired = _utc(activity.expires_at) is None or _utc(activity.expires_at) <= self._clock()
+        if expired and activity.mode != MODE_LIVE:
             raise ActivityNotAvailableError("El código de esta actividad ya venció.")
         course = session.get(CourseORM, activity.course_id)
         if course is None or course.enabled is False:
@@ -1527,6 +1739,10 @@ class QuickActivityService:
             raise NotEnrolledInCourseError(
                 "No estás matriculado en el curso de esta actividad."
             )
+        # En vivo, la vigencia es el plazo para unirse: quien ya es participante
+        # puede volver (p. ej. si cerró el navegador) hasta que el quiz termine.
+        if expired and not self._attempts(session, activity.id, enrollment.id):
+            raise ActivityNotAvailableError("El código de esta actividad ya venció.")
         return activity, enrollment
 
     @staticmethod
@@ -1674,8 +1890,10 @@ class QuickActivityService:
             return "open" if expires and expires > self._clock() else "expired"
         return activity.status  # draft / closed
 
-    def _teacher_view(self, session: Session, activity: QuickActivityORM) -> dict:
-        response_count = int(session.execute(
+    def _teacher_view(
+        self, session: Session, activity: QuickActivityORM, response_count: Optional[int] = None
+    ) -> dict:
+        response_count = response_count if response_count is not None else int(session.execute(
             select(func.count(QuickActivityResponseORM.id)).where(
                 QuickActivityResponseORM.activity_id == activity.id
             )

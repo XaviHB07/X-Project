@@ -1,0 +1,10 @@
+.git
+*.env
+.env*
+*.db
+tests
+pruebas_estres
+outputs
+__pycache__
+*.md
+DOCS

@@ -78,7 +78,7 @@ class TestInfraestructura:
         styles = client.get("/assets/styles.css")
 
         assert page.status_code == 200
-        assert page.headers["cache-control"] == "no-store, no-cache, must-revalidate, max-age=0"
+        assert page.headers["cache-control"] == "no-cache, must-revalidate, max-age=0"
         assert 'id="course-title"' in page.text
         assert "Los ciclos académicos y la matrícula de estudiantes" in page.text
         assert 'name="selection-target" value="group"' in page.text
@@ -89,7 +89,7 @@ class TestInfraestructura:
         assert 'id="expo-member-grades"' in page.text
         assert page.text.count('data-signal-light="') == 3
         assert script.status_code == 200
-        assert script.headers["cache-control"] == "no-store, no-cache, must-revalidate, max-age=0"
+        assert script.headers["cache-control"] == "no-cache, must-revalidate, max-age=0"
         assert "/sessions/select" in script.text
         assert "/group-expositions" in script.text
         assert "weekly-group-grades/details" in script.text
@@ -180,7 +180,7 @@ class TestInfraestructura:
     def test_health(self, client: TestClient):
         resp = client.get("/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json() == {"status": "ok", "docs": True}   # `docs`: solo en desarrollo
 
     def test_administrator_can_manage_student_roster(self, client: TestClient):
         course_id = new_course(client)

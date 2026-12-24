@@ -29,39 +29,39 @@ def get_app_context(request: Request) -> AppContext:
     return request.app.state.app_context
 
 
-def get_selection_service(request: Request) -> SelectionService:
+async def get_selection_service(request: Request) -> SelectionService:
     return get_app_context(request).selection_service
 
 
-def get_fairness_service(request: Request) -> FairnessMetricsService:
+async def get_fairness_service(request: Request) -> FairnessMetricsService:
     return get_app_context(request).fairness_service
 
 
-def get_roster_service(request: Request) -> RosterService:
+async def get_roster_service(request: Request) -> RosterService:
     return get_app_context(request).roster_service
 
 
-def get_session_service(request: Request) -> SessionService:
+async def get_session_service(request: Request) -> SessionService:
     return get_app_context(request).session_service
 
 
-def get_group_planning_service(request: Request) -> GroupPlanningService:
+async def get_group_planning_service(request: Request) -> GroupPlanningService:
     return get_app_context(request).group_planning_service
 
 
-def get_group_exposition_service(request: Request) -> GroupExpositionService:
+async def get_group_exposition_service(request: Request) -> GroupExpositionService:
     return get_app_context(request).group_exposition_service
 
 
-def get_grade_analysis_service(request: Request) -> GradeAnalysisService:
+async def get_grade_analysis_service(request: Request) -> GradeAnalysisService:
     return get_app_context(request).grade_analysis_service
 
 
-def get_material_service(request: Request) -> CourseMaterialService:
+async def get_material_service(request: Request) -> CourseMaterialService:
     return get_app_context(request).material_service
 
 
-def new_unit_of_work(request: Request) -> UnitOfWork:
+async def new_unit_of_work(request: Request) -> UnitOfWork:
     """Crea una `UnitOfWork` nueva para operaciones simples (matricular
     estudiante, crear curso, leer estado) que no ameritan un servicio de
     aplicación propio -- son operaciones CRUD directas sobre un único
@@ -70,22 +70,28 @@ def new_unit_of_work(request: Request) -> UnitOfWork:
     return get_app_context(request).uow_factory()
 
 
-def current_user(request: Request) -> AuthenticatedUser:
+def user_of(request: Request) -> AuthenticatedUser:
     user = getattr(request.state, "authenticated_user", None)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Inicia sesión para continuar.")
     return user
 
 
-def require_admin(request: Request) -> AuthenticatedUser:
-    user = current_user(request)
+# Las dependencias que no acceden a la base son `async`: así FastAPI las
+# ejecuta directamente, sin ocupar un hilo por cada una (REN-01).
+async def current_user(request: Request) -> AuthenticatedUser:
+    return user_of(request)
+
+
+async def require_admin(request: Request) -> AuthenticatedUser:
+    user = user_of(request)
     if user.role != ROLE_ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Esta acción requiere permisos de administrador.")
     return user
 
 
 def require_course_access(course_id: int, request: Request) -> None:
-    user = current_user(request)
+    user = user_of(request)
     if user.role == ROLE_STUDENT:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Usa el portal de estudiante para consultar tus cursos.")
     if not get_app_context(request).auth_service.has_course_access(user, course_id):
@@ -93,7 +99,7 @@ def require_course_access(course_id: int, request: Request) -> None:
 
 
 def require_student_access(student_id: int, request: Request) -> None:
-    user = current_user(request)
+    user = user_of(request)
     if user.role == ROLE_ADMIN:
         return
     if user.role == ROLE_STUDENT:
@@ -107,7 +113,7 @@ def require_student_access(student_id: int, request: Request) -> None:
 
 
 def require_class_session_access(class_session_id: int, request: Request) -> None:
-    user = current_user(request)
+    user = user_of(request)
     if user.role == ROLE_ADMIN:
         return
     if user.role == ROLE_STUDENT:

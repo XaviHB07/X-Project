@@ -47,9 +47,9 @@ def test_bootstrap_requires_both_admin_environment_variables(monkeypatch, tmp_pa
 def test_bootstrap_rejects_short_initial_admin_password(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'short.db'}")
     monkeypatch.setenv("ADMIN_USERNAME", "initial-admin")
-    monkeypatch.setenv("ADMIN_PASSWORD", "too-short")
+    monkeypatch.setenv("ADMIN_PASSWORD", "corta")
 
-    with pytest.raises(ValueError, match="al menos 12 caracteres"):
+    with pytest.raises(ValueError, match="al menos 8 caracteres"):
         build_app_context()
 
 

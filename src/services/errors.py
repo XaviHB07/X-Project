@@ -27,3 +27,8 @@ class InvalidAttendanceError(ValueError):
 class CourseDisabledError(ValueError):
     """HU-C4: el curso está deshabilitado (dado de baja) y no admite
     sesiones nuevas; su histórico sigue disponible."""
+
+
+class InvalidSelectionStudentsError(ValueError):
+    """Algún estudiante indicado para la selección no pertenece al curso o
+    está retirado (H-030)."""

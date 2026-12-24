@@ -1,0 +1,10 @@
+# Pruebas, carga y modo investigación (simulación). No se instala en producción.
+-c requirements.txt
+pytest
+httpx
+pandas
+matplotlib
+locust
+playwright
+pip-audit
+bandit

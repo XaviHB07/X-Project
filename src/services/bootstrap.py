@@ -51,6 +51,8 @@ from src.services.institution_service import InstitutionService
 from src.services.material_service import CourseMaterialService
 from src.services.quick_activity_service import QuickActivityService
 from src.services.quick_activity_email_service import QuickActivityResultsEmailService
+from src.services import grade_audit
+from src.services.rate_limit_service import RateLimitService
 from src.services.wayground_service import WaygroundIntegrationService
 from src.services.roster_service import RosterService
 from src.services.selection_service import SelectionService
@@ -105,6 +107,7 @@ class AppContext:
     institution_service: InstitutionService
     quick_activity_service: QuickActivityService
     quick_activity_email_service: QuickActivityResultsEmailService
+    rate_limit_service: RateLimitService
     wayground_service: WaygroundIntegrationService
 
 
@@ -174,6 +177,10 @@ _ADDED_COLUMNS = [
     ("users", "last_names", "VARCHAR(255)"),
     ("users", "first_names", "VARCHAR(255)"),
     ("users", "must_change_password", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    # SEG-01: vencimiento de la clave temporal.
+    ("users", "temp_password_expires_at", "TIMESTAMP WITH TIME ZONE"),
+    # SEG-08: última actividad de la sesión.
+    ("auth_sessions", "last_seen_at", "TIMESTAMP WITH TIME ZONE"),
     ("class_sessions", "session_date", "DATE"),
     ("class_sessions", "topic", "VARCHAR(255)"),
     ("student_participations", "question", "TEXT"),
@@ -484,6 +491,7 @@ def build_app_context(config_path: Path = DEFAULT_CONFIG_PATH, create_tables: bo
     logging.basicConfig(level=config.log_level)
 
     session_factory = build_session_factory(config.database_url)
+    grade_audit.install(session_factory)   # SEG-10: historial de calificaciones
     if create_tables:
         # Primero se ajustan las tablas viejas (si las hay) y luego create_all
         # crea lo que falte: así una base anterior al Sprint 1 sigue
@@ -531,5 +539,6 @@ def build_app_context(config_path: Path = DEFAULT_CONFIG_PATH, create_tables: bo
         institution_service=InstitutionService(session_factory),
         quick_activity_service=QuickActivityService(session_factory),
         quick_activity_email_service=QuickActivityResultsEmailService(session_factory),
+        rate_limit_service=RateLimitService(session_factory),
         wayground_service=WaygroundIntegrationService(session_factory),
     )

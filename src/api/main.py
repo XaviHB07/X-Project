@@ -21,15 +21,27 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
+import logging
+import time
+import uuid
+
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from urllib.parse import quote
+
+from sqlalchemy.exc import IntegrityError
 
 from src.domain.entities import GroupExpositionMemberEntry, StudentGroup
 from src.api.dependencies import (
@@ -64,6 +76,7 @@ from src.api.schemas import (
     FacultyResponse,
     InstitutionCreateRequest,
     InstitutionUpdateRequest,
+    LiveAdvanceRequest,
     LiveAnswerRequest,
     LiveAnswerResponse,
     CumulativeLiveRankingResponse,
@@ -156,18 +169,26 @@ from src.repositories.interfaces import (
     ParticipationDecisionNotFoundError,
     UnitOfWork,
 )
+from src import settings
 from src.services.bootstrap import build_app_context
-from src.services.auth_service import AuthenticatedUser
+from src.services.auth_service import AuthenticatedUser, WeakPasswordError, WrongCurrentPasswordError
+from src.services.audit_log import audit
+from src.services.grade_audit import history_for_course
+from src.api.middleware import SecurityMiddleware, apply_security_headers, client_ip
+from src.services.rate_limit_service import RateLimitedError
 from src.services.auth_service import (
     ROLE_ADMIN,
     ROLE_STUDENT,
     ROLE_TEACHER,
-    hash_initial_student_password,
+    TemporaryPasswordExpiredError,
+    hash_temporary_password,
+    new_initial_password,
 )
 from src.services.errors import (
     CourseDisabledError,
     CourseNotFoundError,
     InvalidAttendanceError,
+    InvalidSelectionStudentsError,
     SessionNotFoundError,
     StudentNotFoundError,
 )
@@ -187,6 +208,7 @@ from src.services.material_service import (
     CourseMaterialNotFoundError,
     CourseMaterialService,
     MaterialFormatError,
+    MaterialQuotaExceededError,
 )
 from src.services.institution_service import (
     DuplicateInstitutionError,
@@ -226,6 +248,7 @@ async def lifespan(app: FastAPI):
     # datos + servicios) UNA sola vez al arrancar, y se cuelga de
     # `app.state` para que `dependencies.py` lo reparta por request sin
     # reconstruir nada. Ver src/services/bootstrap.py.
+    settings.validate_startup()
     app.state.app_context = build_app_context()
     yield
 
@@ -240,6 +263,10 @@ app = FastAPI(
     ),
     version="2.0.0",
     lifespan=lifespan,
+    # SEG-07 (H-023): la documentación interactiva no se publica en producción.
+    docs_url=None if settings.is_production() else "/docs",
+    redoc_url=None if settings.is_production() else "/redoc",
+    openapi_url=None if settings.is_production() else "/openapi.json",
 )
 
 STATIC_DIR = Path(__file__).with_name("static")
@@ -251,84 +278,134 @@ def frontend() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
-@app.middleware("http")
-async def prevent_frontend_cache(request: Request, call_next):
-    response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/assets/"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-    return response
+_LOG = logging.getLogger("lobo.api")
 
 
-@app.middleware("http")
-async def authenticate_requests(request: Request, call_next):
-    public_paths = {"/", "/health", "/auth/login", "/auth/logout"}
-    if (
-        request.url.path not in public_paths
-        and not request.url.path.startswith("/assets/")
-        and hasattr(request.app.state, "app_context")
-    ):
-        user = request.app.state.app_context.auth_service.user_for_token(
-            request.cookies.get("aula_session")
-        )
-        if user is None:
-            return JSONResponse(
-                {"detail": "Inicia sesión para continuar."},
-                status_code=status.HTTP_401_UNAUTHORIZED,
-            )
-        request.state.authenticated_user = user
-        if (
-            user.must_change_password
-            and request.url.path not in {"/auth/me", "/auth/change-password", "/auth/logout"}
-        ):
-            return JSONResponse(
-                {"detail": "Debes configurar una contraseña nueva antes de continuar."},
-                status_code=status.HTTP_403_FORBIDDEN,
-            )
-    response = await call_next(request)
-    if (
-        request.url.path.startswith("/student/")
-        or "/review-requests" in request.url.path
-        or "/participations" in request.url.path
-        or (
-            request.method != "GET"
-            and (
-                request.url.path.startswith("/auth/")
-                or request.url.path.startswith("/admin/teachers")
-                or request.url.path.startswith("/admin/students")
-                or request.url.path.endswith("/students/import")
-                or request.url.path.endswith("/students")
-                or request.url.path.endswith("/reset-password")
-                or "/materials" in request.url.path
-            )
-        )
-    ):
-        response.headers["Cache-Control"] = "no-store"
+# REN-04: compresión de la interfaz y de las respuestas JSON grandes.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+# La última que se añade es la más externa: protege también a la anterior.
+app.add_middleware(SecurityMiddleware)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    """SEG-09: ninguna excepción llega al cliente con detalles; queda en el
+    registro con una referencia que el usuario puede comunicar."""
+    reference = uuid.uuid4().hex[:12]
+    _LOG.error("error_no_controlado ref=%s %s %s", reference, request.method, request.url.path, exc_info=exc)
+    response = JSONResponse({"detail": f"Error interno. Referencia: {reference}"}, status_code=500)
+    # Esta respuesta se genera fuera de SecurityMiddleware.
+    apply_security_headers(response.headers, request.url.path)
     return response
 
 
 @app.get("/health", tags=["infraestructura"])
 def health() -> dict:
-    return {"status": "ok"}
+    """Vida del proceso (la usa el proveedor). No consulta la base. `docs`
+    indica a la interfaz si debe mostrar el enlace a la documentación."""
+    return {"status": "ok", "docs": app.docs_url is not None}
+
+
+@app.get("/ready", tags=["infraestructura"])
+def ready(request: Request) -> JSONResponse:
+    """INF-02 (H-027): disponibilidad real, con una consulta mínima a la base.
+    Pensada para un monitor externo; no expone datos."""
+    from sqlalchemy import text as _sql
+
+    try:
+        engine = request.app.state.app_context.auth_service._session_factory.engine
+        with engine.connect() as connection:
+            connection.execute(_sql("SELECT 1"))
+    except Exception:   # noqa: BLE001 - cualquier fallo de la base es "no disponible"
+        _LOG.exception("ready: la base de datos no responde")
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return JSONResponse({"status": "ok"})
+
+
+DEVICE_COOKIE = "aula_device"
+
+
+def _actor_id(request: Request) -> Optional[int]:
+    user = getattr(request.state, "authenticated_user", None)
+    return user.id if user is not None else None
+
+
+def _too_many(exc: RateLimitedError, message: str) -> HTTPException:
+    minutes = max(1, round(exc.retry_after / 60))
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        f"{message} Vuelve a intentarlo en {minutes} minuto{'s' if minutes != 1 else ''}.",
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
+# REN-03 (H-013): el hash de contraseñas tiene sus propios hilos. Si los
+# ingresos en espera usaran los hilos comunes, una ráfaga dejaría sin turno al
+# resto de peticiones (p. ej. al quiz en vivo de otra clase).
+_PASSWORD_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="claves")
+
+
+async def _in_password_pool(function, *args):
+    return await asyncio.get_running_loop().run_in_executor(_PASSWORD_POOL, function, *args)
 
 
 @app.post("/auth/login", response_model=AuthenticatedUserResponse, tags=["autenticación"])
-def login(payload: LoginRequest, request: Request, response: Response) -> AuthenticatedUserResponse:
-    result = request.app.state.app_context.auth_service.login(
-        payload.username.strip(), payload.password
-    )
+async def login(payload: LoginRequest, request: Request, response: Response) -> AuthenticatedUserResponse:
+    started = time.monotonic()
+    try:
+        return await _in_password_pool(_login, payload, request, response)
+    except HTTPException:
+        # La espera no ocupa CPU ni hilos.
+        await asyncio.sleep(max(0.0, settings.login_failure_floor_ms() / 1000 - (time.monotonic() - started)))
+        raise
+
+
+def _login(payload: LoginRequest, request: Request, response: Response) -> AuthenticatedUserResponse:
+    ctx = request.app.state.app_context
+    username = payload.username.strip()
+    ip = client_ip(request)
+    device_cookie = request.cookies.get(DEVICE_COOKIE)
+    account_id = ctx.auth_service.user_id_for_login(username)
+    trusted = ctx.auth_service.is_trusted_device(account_id, device_cookie)
+    device_id = hashlib.sha256(device_cookie.encode("utf-8", "ignore")).hexdigest()[:24] if trusted else None
+    # SEG-02: se comprueba el límite ANTES de calcular el hash.
+    try:
+        ctx.rate_limit_service.check_login(username, ip, device_id)
+    except RateLimitedError as exc:
+        audit("login_bloqueado", usuario=username, ip=ip, alcance=exc.scope, espera_s=exc.retry_after)
+        raise _too_many(exc, "Demasiados intentos fallidos.") from None
+    try:
+        new_device = None if trusted else secrets.token_urlsafe(32)
+        result = ctx.auth_service.login(username, payload.password, device_token=new_device)
+    except TemporaryPasswordExpiredError:
+        audit("login_clave_temporal_vencida", usuario=username, ip=ip)
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "La contraseña temporal venció. Solicita un restablecimiento a tu docente o al Administrador.",
+        ) from None
     if result is None:
+        ctx.rate_limit_service.record_login_failure(username, ip, device_id)
+        audit("login_fallido", usuario=username, ip=ip, dispositivo_conocido=trusted)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o contraseña incorrectos.")
     token, user = result
+    ctx.rate_limit_service.clear_login_failures(username, ip, device_id)
+    audit("login_correcto", usuario_id=user.id, usuario=user.username, rol=user.role, ip=ip)
     response.set_cookie(
         "aula_session",
         token,
         max_age=12 * 60 * 60,
         httponly=True,
-        secure=os.environ.get("AUTH_COOKIE_SECURE", "false").lower() == "true",
+        secure=settings.cookie_secure(),
         samesite="strict",
         path="/",
     )
+    if new_device is not None:
+        # Dispositivo de confianza: evita que los fallos de un tercero contra
+        # este usuario le impidan entrar desde su propio navegador.
+        response.set_cookie(
+            DEVICE_COOKIE, new_device, max_age=180 * 24 * 60 * 60, httponly=True,
+            secure=settings.cookie_secure(), samesite="strict", path="/auth",
+        )
     return AuthenticatedUserResponse(**user.__dict__)
 
 
@@ -342,16 +419,37 @@ def who_am_i(user: AuthenticatedUser = Depends(current_user)) -> AuthenticatedUs
     response_model=AuthenticatedUserResponse,
     tags=["autenticación"],
 )
-def change_password(
+async def change_password(
     payload: PasswordChangeRequest,
     request: Request,
     user: AuthenticatedUser = Depends(current_user),
 ) -> AuthenticatedUserResponse:
-    updated = request.app.state.app_context.auth_service.change_password(
-        user.id,
-        payload.new_password,
-        request.cookies.get("aula_session"),
-    )
+    return await _in_password_pool(_change_password, payload, request, user)
+
+
+def _change_password(
+    payload: PasswordChangeRequest, request: Request, user: AuthenticatedUser
+) -> AuthenticatedUserResponse:
+    ctx = request.app.state.app_context
+    key = f"cambio:{user.id}"
+    try:
+        ctx.rate_limit_service.hit("password", key, settings.login_max_failures(),
+                                   settings.login_window_minutes() * 60, record=False)
+        updated = ctx.auth_service.change_password(
+            user.id,
+            payload.new_password,
+            request.cookies.get("aula_session"),
+            current_password=payload.current_password,
+        )
+    except RateLimitedError as exc:
+        raise _too_many(exc, "Demasiados intentos con una contraseña actual incorrecta.") from None
+    except WrongCurrentPasswordError:
+        ctx.rate_limit_service.record("password", key)
+        audit("cambio_clave_rechazado", usuario_id=user.id, ip=client_ip(request), motivo="clave actual incorrecta")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "La contraseña actual no es correcta.") from None
+    except WeakPasswordError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    audit("cambio_clave", usuario_id=user.id, ip=client_ip(request))
     return AuthenticatedUserResponse(**updated.__dict__)
 
 
@@ -362,7 +460,7 @@ def logout(request: Request, response: Response) -> None:
         "aula_session",
         path="/",
         httponly=True,
-        secure=os.environ.get("AUTH_COOKIE_SECURE", "false").lower() == "true",
+        secure=settings.cookie_secure(),
         samesite="strict",
     )
 
@@ -582,6 +680,8 @@ def update_cycle(
         raise HTTPException(
             422, "La fecha de inicio no puede quedar vacía."
         )
+    if "specialty_id" in sent and payload.specialty_id is not None:
+        _selectable_specialty(request, payload.specialty_id)   # SEG-09 (H-020): debe existir
     try:
         with uow:
             current = _managed_cycle_or_error(uow, cycle_id, user)
@@ -894,6 +994,10 @@ def create_student_review_request(
     if user.role != ROLE_STUDENT:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Este recurso es exclusivo para estudiantes.")
     with uow:
+        # SEG-02 (H-028): una sola solicitud abierta por nota.
+        had_open = uow.review_requests.has_open_request(
+            user.id, payload.participation_id, payload.evaluation_result_id
+        )
         review_request = uow.review_requests.create_for_visible_target(
             user.id,
             payload.participation_id,
@@ -904,6 +1008,12 @@ def create_student_review_request(
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND,
                 "No se encontró una participación propia con nota visible.",
+            )
+        if had_open:
+            # Se sale sin confirmar: la solicitud duplicada no se guarda.
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Ya tienes una solicitud de revisión abierta para esta nota.",
             )
         uow.commit()
     return _student_review_request_response(review_request)
@@ -1024,6 +1134,7 @@ def reset_student_account_password(student_id: int, request: Request) -> Tempora
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    audit("restablecimiento_clave", cuenta_id=student_id, rol_cuenta="estudiante", usuario_id=_actor_id(request))
     return TemporaryPasswordResponse(temporary_password=temporary_password)
 
 
@@ -1050,6 +1161,7 @@ def create_teacher(
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    audit("alta_docente", cuenta_id=teacher["id"], usuario_id=_actor_id(request))
     return TeacherCreatedResponse(**teacher, temporary_password=temporary_password)
 
 
@@ -1095,6 +1207,7 @@ def set_teacher_status(
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    audit("estado_docente", cuenta_id=teacher_id, activo=payload.active, usuario_id=_actor_id(request))
     return TeacherAssignmentResponse(**teacher)
 
 
@@ -1111,6 +1224,7 @@ def reset_teacher_password(teacher_id: int, request: Request) -> TemporaryPasswo
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    audit("restablecimiento_clave", cuenta_id=teacher_id, rol_cuenta="docente", usuario_id=_actor_id(request))
     return TemporaryPasswordResponse(temporary_password=temporary_password)
 
 
@@ -1137,6 +1251,7 @@ def assign_teacher_courses(
     )
     if teacher is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Docente {teacher_id} no encontrado.")
+    audit("asignacion_cursos", cuenta_id=teacher_id, cursos=",".join(map(str, payload.course_ids)), usuario_id=_actor_id(request))
     return TeacherAssignmentResponse(**teacher)
 
 
@@ -1353,6 +1468,8 @@ def upload_course_material(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except SessionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except MaterialQuotaExceededError as exc:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
     except MaterialFormatError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return _course_material_response(material)
@@ -1427,6 +1544,8 @@ def replace_course_material(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except CourseMaterialNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except MaterialQuotaExceededError as exc:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
     except MaterialFormatError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return _course_material_response(material)
@@ -1466,6 +1585,7 @@ def delete_course_material(
 def enroll_student(
     course_id: int,
     payload: StudentEnrollRequest,
+    request: Request,
     uow: UnitOfWork = Depends(new_unit_of_work),
 ) -> StudentEnrollmentResponse:
     """Matricula un estudiante en el curso (idempotente por `external_ref`).
@@ -1475,6 +1595,18 @@ def enroll_student(
     `student_state` en `Beta(alpha_init, beta_init)` de forma persistente,
     en vez de un objeto que muere al terminar la corrida.
     """
+    try:
+        return _enroll_student(course_id, payload, uow, request)
+    except IntegrityError:
+        # REN-06 (H-033): otra petición idéntica registró la matrícula en el
+        # mismo instante; la restricción única ya evitó el duplicado.
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "La matrícula ya fue registrada por otra operación simultánea. Actualiza la lista.",
+        ) from None
+
+
+def _enroll_student(course_id: int, payload: StudentEnrollRequest, uow: UnitOfWork, request: Request):
     with uow:
         normalized_email = payload.email.strip().lower() if payload.email else None
         username_account = uow.student_accounts.get_by_username(payload.external_ref)
@@ -1515,15 +1647,21 @@ def enroll_student(
             )
         temporary_password = None
         if account is None:
-            temporary_password = payload.external_ref
+            temporary_password, temp_expires = new_initial_password(payload.external_ref)
             account = uow.student_accounts.create_student(
                 username=payload.external_ref,
                 full_name=payload.display_name,
                 email=normalized_email,
-                password_hash=hash_initial_student_password(temporary_password),
+                password_hash=hash_temporary_password(temporary_password),
+                temp_password_expires_at=temp_expires,
             )
         elif account.username != payload.external_ref:
-            account = uow.student_accounts.update_username(account.id, payload.external_ref)
+            # H-005: nunca se cambia el usuario de una cuenta que tiene
+            # matrículas en otros cursos (antes bastaba conocer su correo).
+            # La matrícula se vincula a la cuenta existente, pero el usuario
+            # con el que esa persona inicia sesión no cambia.
+            if not uow.student_accounts.has_enrollments_outside_course(account.id, course_id):
+                account = uow.student_accounts.update_username(account.id, payload.external_ref)
         student = uow.students.get_or_create(
             course_id=course_id,
             external_ref=payload.external_ref,
@@ -1535,6 +1673,8 @@ def enroll_student(
             user_id=account.id,
         )
         uow.commit()
+    audit("matricula", curso_id=course_id, estudiante_id=student.id, cuenta_id=account.id,
+          cuenta_nueva=temporary_password is not None, usuario_id=_actor_id(request))
     return StudentEnrollmentResponse(
         **_student_response(student).model_dump(),
         account_username=account.username,
@@ -1611,6 +1751,7 @@ def list_students(
 def update_student(
     student_id: int,
     payload: StudentUpdateRequest,
+    request: Request,
     roster_service=Depends(get_roster_service),
 ) -> StudentResponse:
     """HU-C1: corrige nombre/código, retira (`active=false`) o reincorpora a un estudiante."""
@@ -1627,6 +1768,7 @@ def update_student(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except DuplicateStudentError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    request.app.state.app_context.quick_activity_service.forget_student(student_id)
     return _student_response(student)
 
 
@@ -1650,12 +1792,24 @@ def reset_student_password(
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Estudiante {student_id} no encontrado.")
     if student.user_id is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Este estudiante aún no tiene una cuenta asociada.")
+    auth_service = request.app.state.app_context.auth_service
+    if user.role == ROLE_TEACHER:
+        # H-005: la clave es de la CUENTA, compartida entre cursos. Un docente
+        # solo la restablece si todas las matrículas activas son de sus cursos.
+        account_courses = auth_service.student_account_course_ids(student.user_id)
+        if not account_courses <= set(auth_service.course_ids_for_user(user)):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Este estudiante también está matriculado en cursos de otros docentes. "
+                "El restablecimiento de su contraseña corresponde al Administrador.",
+            )
     try:
         temporary_password = request.app.state.app_context.auth_service.reset_student_password(
             student.user_id
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    audit("restablecimiento_clave", cuenta_id=student.user_id, rol_cuenta="estudiante", usuario_id=user.id)
     return TemporaryPasswordResponse(temporary_password=temporary_password)
 
 
@@ -1686,7 +1840,7 @@ def get_student_state(student_id: int, uow: UnitOfWork = Depends(new_unit_of_wor
     dependencies=[Depends(require_student_access)],
 )
 def get_student_history(
-    student_id: int, limit: int = 50, uow: UnitOfWork = Depends(new_unit_of_work)
+    student_id: int, limit: int = Query(50, ge=1, le=1000), uow: UnitOfWork = Depends(new_unit_of_work)
 ) -> List[SelectionEventResponse]:
     """Historial de eventos de selección del estudiante, más reciente
     primero -- la traza de auditoría que responde "¿por qué fue/no fue
@@ -1952,10 +2106,15 @@ def run_selection(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except InvalidSelectorParametersError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except InvalidSelectionStudentsError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except NoEligibleStudentsError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except NoClassSessionError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        # SEG-09 (H-020): hiperparámetros inválidos de la estrategia (p. ej. tau <= 0).
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Parámetros de selección no válidos: {exc}") from exc
 
     return DecisionResultResponse(
         decision_run_id=result.decision_run_id,
@@ -1979,6 +2138,7 @@ def record_participations(
     course_id: int,
     decision_run_id: int,
     payload: ParticipationBatchRequest,
+    request: Request,
     uow: UnitOfWork = Depends(new_unit_of_work),
 ) -> List[ParticipationResponse]:
     """Registra la nota y asistencia de los estudiantes seleccionados."""
@@ -1989,6 +2149,29 @@ def record_participations(
             "No repitas un estudiante en el mismo registro de participación.",
         )
     try:
+        records = None
+        for attempt in (1, 2):
+            # REN-06 (H-033): si dos registros simultáneos chocan en la
+            # restricción única, el segundo intento actualiza las filas ya creadas.
+            try:
+                records = _record_participations(uow, course_id, decision_run_id, payload)
+                break
+            except IntegrityError:
+                if attempt == 2:
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        "Otra operación registró estas notas al mismo tiempo. Vuelve a intentarlo.",
+                    ) from None
+                uow = request.app.state.app_context.uow_factory()
+    except ParticipationDecisionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except InvalidParticipationStudentError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return [ParticipationResponse(**record.__dict__) for record in records]
+
+
+def _record_participations(uow: UnitOfWork, course_id: int, decision_run_id: int, payload):
+    if True:
         with uow:
             records = uow.participations.record_many(
                 course_id,
@@ -2008,11 +2191,7 @@ def record_participations(
                 },
             )
             uow.commit()
-    except ParticipationDecisionNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    except InvalidParticipationStudentError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return [ParticipationResponse(**record.__dict__) for record in records]
+    return records
 
 
 @app.get(
@@ -2109,6 +2288,22 @@ def update_participation_void_status(
             )
         uow.commit()
     return ParticipationResponse(**record.__dict__)
+
+
+@app.get(
+    "/courses/{course_id}/grade-audit",
+    tags=["análisis académico"],
+    dependencies=[Depends(require_course_access)],
+)
+def course_grade_audit(
+    course_id: int, request: Request, limit: int = Query(200, ge=1, le=1000)
+) -> List[dict]:
+    """SEG-10 (H-010): historial de cambios de calificación del curso, más
+    reciente primero: qué nota cambió, valor anterior y nuevo, quién y cuándo.
+    Solo lectura; visible para el docente del curso y el Administrador."""
+    factory = request.app.state.app_context.auth_service._session_factory
+    with factory() as session:
+        return history_for_course(session, course_id, limit)
 
 
 @app.get(
@@ -2666,6 +2861,16 @@ def delete_specialty(specialty_id: int, request: Request) -> Response:
 # --------------------------------------------------------------------------
 
 
+def _send_results(context, course_id: int, activity_id: int) -> None:
+    """CFG-03 (H-015): el correo sale después de responder al docente."""
+    try:
+        summary = context.quick_activity_email_service.notify_finished(course_id, activity_id)
+        if summary.get("result_email_status") != "disabled":
+            _LOG.info("correo de resultados actividad=%s %s", activity_id, summary)
+    except Exception:   # noqa: BLE001 - un fallo de correo no afecta al quiz
+        _LOG.exception("No se pudo enviar el correo de resultados de la actividad %s", activity_id)
+
+
 def _quick_service(request: Request):
     return request.app.state.app_context.quick_activity_service
 
@@ -2777,15 +2982,15 @@ def publish_quick_activity(
     tags=["actividades rápidas"],
     dependencies=[Depends(require_course_access)],
 )
-def close_quick_activity(course_id: int, activity_id: int, request: Request) -> QuickActivityResponse:
+def close_quick_activity(
+    course_id: int, activity_id: int, request: Request, background: BackgroundTasks
+) -> QuickActivityResponse:
     """Cierra la actividad: el código deja de aceptar ingresos y envíos."""
     result = _quick_call(
         lambda: _quick_service(request).close(course_id, activity_id)
     )
     if result["mode"] == "live":
-        request.app.state.app_context.quick_activity_email_service.notify_finished(
-            course_id, activity_id
-        )
+        background.add_task(_send_results, request.app.state.app_context, course_id, activity_id)
     return QuickActivityResponse(**result)
 
 
@@ -2839,9 +3044,20 @@ def join_quick_activity(
     respondido ya, salvo que el docente permita varios envíos (409).
     """
     _require_student(user)
-    return StudentQuickActivityResponse(**_quick_call(
-        lambda: _quick_service(request).join(user.id, payload.code)
-    ))
+    limiter = request.app.state.app_context.rate_limit_service
+    try:
+        # SEG-02 (H-028): solo cuentan los códigos inexistentes.
+        limiter.hit("join", str(user.id), settings.join_attempts_per_minute(), 60, record=False)
+    except RateLimitedError as exc:
+        raise _too_many(exc, "Demasiados códigos incorrectos.") from None
+    try:
+        return StudentQuickActivityResponse(**_quick_call(
+            lambda: _quick_service(request).join(user.id, payload.code)
+        ))
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            limiter.record("join", str(user.id))
+        raise
 
 
 @app.post(
@@ -2943,13 +3159,13 @@ def list_wayground_activities(course_id: int, request: Request) -> List[Waygroun
     tags=["cacería Wayground"],
     dependencies=[Depends(require_course_access)],
 )
-async def preview_wayground_results(
+def preview_wayground_results(
     course_id: int,
     activity_id: int,
     request: Request,
     file: UploadFile = File(...),
 ) -> WaygroundImportPreviewResponse:
-    file_data = await file.read(MAX_IMPORT_FILE_BYTES + 1)
+    file_data = file.file.read(MAX_IMPORT_FILE_BYTES + 1)
     return WaygroundImportPreviewResponse(**_wayground_call(
         lambda: _wayground_service(request).preview(
             course_id, activity_id, file.filename or "", file_data
@@ -2963,14 +3179,14 @@ async def preview_wayground_results(
     tags=["cacería Wayground"],
     dependencies=[Depends(require_course_access)],
 )
-async def import_wayground_results(
+def import_wayground_results(
     course_id: int,
     activity_id: int,
     request: Request,
     file: UploadFile = File(...),
     assignments: str = Form(...),
 ) -> WaygroundResultsResponse:
-    file_data = await file.read(MAX_IMPORT_FILE_BYTES + 1)
+    file_data = file.file.read(MAX_IMPORT_FILE_BYTES + 1)
     try:
         parsed_assignments = json.loads(assignments)
     except json.JSONDecodeError as exc:
@@ -3021,8 +3237,9 @@ def _public_base_url(request: Request) -> str:
     request; detrás del proxy de Render el servicio recibe HTTP, así que se
     respeta `X-Forwarded-Proto` para que el QR apunte a `https://`.
     """
-    configured = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
-    if configured:
+    configured = settings.public_base_url()
+    if configured or settings.is_production():
+        # En producción nunca se deriva el dominio de cabeceras del cliente.
         return configured
     scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
@@ -3102,17 +3319,22 @@ def live_state_teacher(course_id: int, activity_id: int, request: Request) -> Li
     tags=["actividades rápidas"],
     dependencies=[Depends(require_course_access)],
 )
-def live_advance(course_id: int, activity_id: int, request: Request) -> LiveTeacherStateResponse:
-    """Avanza el quiz: sala → pregunta → resultados → siguiente → … → podio."""
+def live_advance(
+    course_id: int, activity_id: int, request: Request, background: BackgroundTasks,
+    payload: Optional[LiveAdvanceRequest] = None,
+) -> LiveTeacherStateResponse:
+    """Avanza el quiz: sala → pregunta → resultados → siguiente → … → podio.
+    Si la pantalla estaba desactualizada, devuelve el estado actual sin avanzar."""
+    seen = payload or LiveAdvanceRequest()
     result = _quick_call(
-        lambda: _quick_service(request).live_advance(course_id, activity_id)
+        lambda: _quick_service(request).live_advance(
+            course_id, activity_id, seen.from_phase, seen.from_position
+        )
     )
     if result["phase"] == "finished":
-        result.update(
-            request.app.state.app_context.quick_activity_email_service.notify_finished(
-                course_id, activity_id
-            )
-        )
+        email = request.app.state.app_context.quick_activity_email_service
+        result["result_email_status"] = "queued" if email.settings.enabled else "disabled"
+        background.add_task(_send_results, request.app.state.app_context, course_id, activity_id)
     return LiveTeacherStateResponse(**result)
 
 
@@ -3121,10 +3343,19 @@ def live_advance(course_id: int, activity_id: int, request: Request) -> LiveTeac
     response_model=LiveStudentStateResponse,
     tags=["actividades rápidas"],
 )
-def live_state_student(
+async def live_state_student(
     activity_id: int, request: Request, user: AuthenticatedUser = Depends(current_user)
 ) -> LiveStudentStateResponse:
     _require_student(user)
+    # REN-02: es la petición más frecuente. Si el estado está en memoria se
+    # responde aquí mismo, sin ocupar un hilo ni una conexión.
+    state = _quick_service(request).live_state_from_memory(user.id, activity_id)
+    if state is not None:
+        return LiveStudentStateResponse(**state)
+    return await run_in_threadpool(_live_state_student, activity_id, request, user)
+
+
+def _live_state_student(activity_id: int, request: Request, user: AuthenticatedUser) -> LiveStudentStateResponse:
     return LiveStudentStateResponse(**_quick_call(
         lambda: _quick_service(request).live_state_for_student(user.id, activity_id)
     ))

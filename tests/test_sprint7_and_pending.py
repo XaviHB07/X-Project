@@ -95,12 +95,12 @@ def _login_student(client: TestClient, code: str) -> None:
     first = client.post("/auth/login", json={"username": code, "password": code})
     if first.status_code == 200 and first.json()["must_change_password"]:
         assert client.post(
-            "/auth/change-password", json={"new_password": f"{code}-clave-segura-123"}
+            "/auth/change-password", json={"new_password": f"clave-segura-123-{code[::-1]}"}
         ).status_code == 200
         return
     if first.status_code != 200:
         again = client.post(
-            "/auth/login", json={"username": code, "password": f"{code}-clave-segura-123"}
+            "/auth/login", json={"username": code, "password": f"clave-segura-123-{code[::-1]}"}
         )
         assert again.status_code == 200, again.text
 
@@ -1203,8 +1203,8 @@ class TestQrYQuizEnVivo:
         assert final.status_code == 200, final.text
         result = final.json()
         assert result["phase"] == "finished"
-        assert result["result_email_status"] == "sent"
-        assert result["result_emails_sent"] == 4
+        # CFG-03: el correo se envía después de responder al docente.
+        assert result["result_email_status"] == "queued"
         assert len(sent_messages) == 4
         assert {
             message["To"] for message in sent_messages
@@ -1216,7 +1216,7 @@ class TestQrYQuizEnVivo:
         assert "Cacería en vivo" in sent_messages[0]["Subject"]
         assert "image/jpeg" in str(sent_messages[0])
         assert "posición" in first_html.casefold()
-        assert sent_messages[0]["From"] == "Lobo Feroz <loboferez.notificaciones@gmail.com>"
+        assert sent_messages[0]["From"] == "Lobo Feroz <remitente@example.com>"
         no_response = next(
             message for message in sent_messages if message["To"] == "test4@example.test"
         )
@@ -1329,7 +1329,22 @@ class TestQrYQuizEnVivo:
         closed_early = client.post(f"{base}/live/advance").json()
         assert closed_early["phase"] == "reveal" and closed_early["distribution"] == [0, 1]
 
-        final = client.post(f"{base}/live/advance").json()
+        # El docente pulsa «Cerrar pregunta» cuando ya se mostraban los resultados
+        # (tiempo agotado o doble pulsación): se queda en los resultados.
+        for _ in range(2):
+            stale = client.post(f"{base}/live/advance", json={"from_phase": "question", "from_position": 2})
+            assert stale.status_code == 200 and stale.json()["phase"] == "reveal" and stale.json()["position"] == 2
+
+        # Con el código vencido, quien participa puede volver y otro no puede unirse.
+        clock.advance(3600 * 5)
+        _login_student(client, "20200002B")
+        assert client.post("/student/quick-activities/join", json={"code": quiz["join_code"]}).status_code == 200
+        _login_as_teacher(client)
+        _enroll_and_login_student(client, course["id"], "20200003C", "Caro Tarde")
+        assert client.post("/student/quick-activities/join", json={"code": quiz["join_code"]}).status_code == 410
+        _login_as_teacher(client)
+
+        final = client.post(f"{base}/live/advance", json={"from_phase": "reveal", "from_position": 2}).json()
         assert final["phase"] == "finished"
         assert final["activity"]["status"] == "closed"
         assert client.post(f"{base}/live/advance").status_code == 409
@@ -1424,9 +1439,9 @@ class TestQrYQuizEnVivo:
             f"/student/quick-activities/{quiz['id']}/live"
         ).json()
         assert len(student_final["leaderboard"]) == 4
-        assert {
-            row["student_name"] for row in student_final["leaderboard"][-2:]
-        } == {"Beto Dos", "Dario Cuatro"}
+        # Beto Dos y Dario Cuatro empatan en 0 puntos y el desempate usa el código
+        # aleatorio de la actividad: el último puede ser cualquiera de los dos.
+        assert {row["student_name"] for row in student_final["leaderboard"][-2:]} == {"Beto Dos", "Dario Cuatro"}
         assert all("student_code" not in row for row in student_final["leaderboard"])
         assert [row["student_name"] for row in student_final["podium"]] == [
             "Ana Uno",

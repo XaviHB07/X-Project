@@ -24,7 +24,7 @@ from src.repositories.sqlalchemy.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
-SENDER_ADDRESS = "loboferez.notificaciones@gmail.com"
+SENDER_ADDRESS = "remitente@example.com"
 PAW_ART_PATH = (
     Path(__file__).resolve().parents[1]
     / "api"
@@ -201,6 +201,15 @@ class QuickActivityResultsEmailService:
             LOGGER.exception(
                 "No se pudo enviar el correo de resultados del quiz id=%s.", activity_id
             )
+            # CFG-03: no salió ningún correo; se libera la marca para poder
+            # reintentar volviendo a cerrar la actividad.
+            with self._session_factory() as session:
+                session.execute(
+                    update(QuickActivityORM)
+                    .where(QuickActivityORM.id == activity_id)
+                    .values(results_email_claimed_at=None)
+                )
+                session.commit()
             return self._summary("failed", skipped=skipped, failed=len(deliveries))
 
         status = "sent" if failed == 0 else "partial_failure"

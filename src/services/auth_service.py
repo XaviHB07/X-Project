@@ -6,16 +6,23 @@ import base64
 import hashlib
 import hmac
 import secrets
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
 from sqlalchemy import delete, func, select, update
+
+from src import settings
 from sqlalchemy.orm import Session
 
 from src.repositories.sqlalchemy.models import (
     AcademicCycleORM,
     AuthSessionORM,
+    TrustedDeviceORM,
     ClassSessionORM,
     CourseORM,
     DecisionRunORM,
@@ -28,11 +35,11 @@ from src.repositories.sqlalchemy.models import (
 
 SessionFactory = Callable[[], Session]
 SESSION_TTL = timedelta(hours=12)
-PASSWORD_ITERATIONS = 310_000
 ROLE_ADMIN = "administrador"
 ROLE_TEACHER = "docente"
 ROLE_STUDENT = "estudiante"
-_DUMMY_HASH = "pbkdf2_sha256$310000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+# Hash de una clave aleatoria descartada: iguala el trabajo cuando el usuario no existe.
+_DUMMY_HASH = "$argon2id$v=19$m=19456,t=2,p=1$TG9ib0Zlcm96RmljdGljaW8$0000000000000000000000000000000000000000000"
 
 
 @dataclass(frozen=True)
@@ -44,32 +51,91 @@ class AuthenticatedUser:
     must_change_password: bool
 
 
+# REN-03: el hash es la operación más costosa (unos 80 ms de CPU). Se limita
+# cuántos se calculan a la vez para que, con poca CPU, una ráfaga de ingresos
+# no deje sin turno al resto de peticiones. No se reduce el costo del hash.
+_HASH_SLOTS = threading.BoundedSemaphore(settings.hash_concurrency())
+
+
+class WrongCurrentPasswordError(Exception):
+    """La contraseña actual indicada no es correcta (SEG-06)."""
+
+
+class WeakPasswordError(ValueError):
+    """La contraseña nueva no cumple la política (SEG-06)."""
+
+
 def hash_password(password: str) -> str:
-    if len(password) < 12:
-        raise ValueError("La contraseña debe tener al menos 12 caracteres.")
+    if len(password) < 8:
+        raise ValueError("La contraseña debe tener al menos 8 caracteres.")
     return _hash_password(password)
 
 
 def hash_initial_student_password(student_code: str) -> str:
-    """Hash de la clave inicial basada en código, que puede tener menos de 12 caracteres."""
+    """Hash de la clave inicial basada en código, que puede tener menos de 8 caracteres."""
     if not student_code:
         raise ValueError("El código del estudiante no puede estar vacío.")
     return _hash_password(student_code)
 
 
+class TemporaryPasswordExpiredError(Exception):
+    """La clave temporal es correcta pero ya venció (SEG-01)."""
+
+
+def _temp_expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(hours=settings.temp_password_hours())
+
+
+TEMP_PASSWORD_LENGTH = 11
+
+
+def new_temporary_password() -> str:
+    """`TEMP_PASSWORD_LENGTH` caracteres (64 bits). `change_password` impide
+    conservarla como clave definitiva."""
+    return secrets.token_urlsafe(8)
+
+
+def new_initial_password(username: str, role: str = ROLE_STUDENT) -> tuple[str, Optional[datetime]]:
+    """Clave inicial de una cuenta nueva y su vencimiento (SEG-01, H-003).
+    La política de cada rol se define en `settings.initial_password_policy`."""
+    if settings.initial_password_policy(role) == "username":
+        return username, None
+    return new_temporary_password(), _temp_expiry()
+
+
+def hash_temporary_password(password: str) -> str:
+    """Hash de una clave temporal, que puede tener menos de 8 caracteres."""
+    if not password:
+        raise ValueError("La clave temporal no puede estar vacía.")
+    return _hash_password(password)
+
+
+# REN-07 (H-013): Argon2id con la configuración recomendada por OWASP
+# (19 MiB, 2 pasadas, 1 hilo). Es más resistente a ataques con GPU que el
+# PBKDF2 de 310 000 iteraciones que se usaba y cuesta unas 5 veces menos CPU.
+_ARGON2 = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
+
+
 def _hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS
-    )
-    return "pbkdf2_sha256${}${}${}".format(
-        PASSWORD_ITERATIONS,
-        base64.b64encode(salt).decode("ascii"),
-        base64.b64encode(digest).decode("ascii"),
-    )
+    with _HASH_SLOTS:
+        return _ARGON2.hash(password)
+
+
+def needs_rehash(encoded: str) -> bool:
+    """¿El hash usa el algoritmo anterior u otros parámetros?"""
+    if not encoded.startswith("$argon2id$"):
+        return True
+    return _ARGON2.check_needs_rehash(encoded)
 
 
 def verify_password(password: str, encoded: str) -> bool:
+    if encoded.startswith("$argon2"):
+        try:
+            with _HASH_SLOTS:
+                return _ARGON2.verify(encoded, password)
+        except (VerificationError, InvalidHashError):
+            return False
+    # Cuentas anteriores: PBKDF2. Se actualizan en su siguiente ingreso.
     try:
         algorithm, iterations_raw, salt_raw, digest_raw = encoded.split("$")
         iterations = int(iterations_raw)
@@ -79,7 +145,8 @@ def verify_password(password: str, encoded: str) -> bool:
             return False
     except (ValueError, TypeError):
         return False
-    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    with _HASH_SLOTS:
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(actual, expected)
 
 
@@ -101,8 +168,25 @@ def _teacher_names(
 class AuthService:
     def __init__(self, session_factory: SessionFactory):
         self._session_factory = session_factory
+        self._auth_cache: dict = {}
+        self._auth_cache_lock = threading.Lock()
+        self._auth_epoch = 0
 
-    def login(self, username: str, password: str) -> tuple[str, AuthenticatedUser] | None:
+    # ------------------------------------------------------------------
+    # Inicio de sesión
+    # ------------------------------------------------------------------
+    def login(
+        self,
+        username: str,
+        password: str,
+        device_token: Optional[str] = None,
+        _retry: bool = True,
+    ) -> tuple[str, AuthenticatedUser] | None:
+        """Verifica la contraseña y abre una sesión.
+
+        REN-03: la conexión a la base se libera antes de calcular el hash, de
+        modo que una ráfaga de ingresos no retiene el pool de conexiones.
+        """
         with self._session_factory() as session:
             row = session.execute(
                 select(UserORM)
@@ -118,22 +202,95 @@ class AuthService:
                         UserORM.active.is_(True),
                     )
                 ).scalar_one_or_none()
-            if row is None:
-                verify_password(password, _DUMMY_HASH)
-                return None
-            if not verify_password(password, row.password_hash):
-                return None
+            snapshot = None if row is None else (
+                row.id, row.password_hash, row.must_change_password, row.temp_password_expires_at,
+                self._to_user(row),
+            )
+        if snapshot is None:
+            verify_password(password, _DUMMY_HASH)
+            return None
+        user_id, password_hash, must_change, expires, user = snapshot
+        if not verify_password(password, password_hash):
+            return None
+        if must_change and expires is not None:
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires <= datetime.now(timezone.utc):
+                raise TemporaryPasswordExpiredError()
 
-            token = secrets.token_urlsafe(32)
+        upgraded = None
+        if not must_change and needs_rehash(password_hash):
+            upgraded = _hash_password(password)   # migración gradual de PBKDF2 a Argon2id
+
+        token = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        with self._session_factory() as session:
+            # El hash se calculó sin conexión: si entre tanto la clave cambió o
+            # la cuenta se dio de baja, no se abre una sesión con lo anterior.
+            current = session.execute(
+                select(UserORM.password_hash, UserORM.active)
+                .where(UserORM.id == user_id).with_for_update()
+            ).first()
+            changed = current is None or not current.active or current.password_hash != password_hash
+            if changed:
+                session.rollback()     # libera el bloqueo y la conexión
+                # Una migración simultánea del hash también lo cambia: se repite una vez.
+                return self.login(username, password, device_token, _retry=False) if _retry else None
+            if upgraded is not None:
+                session.execute(update(UserORM).where(UserORM.id == user_id).values(password_hash=upgraded))
+            # SEG-08: depuración de sesiones vencidas y tope de sesiones.
+            session.execute(delete(AuthSessionORM).where(AuthSessionORM.expires_at <= now))
+            keep = settings.session_max_per_user() - 1
+            old = session.execute(
+                select(AuthSessionORM.token_hash)
+                .where(AuthSessionORM.user_id == user_id)
+                .order_by(AuthSessionORM.created_at.desc())
+                .offset(keep)
+            ).scalars().all()
+            if old:
+                session.execute(delete(AuthSessionORM).where(AuthSessionORM.token_hash.in_(old)))
+                for token_hash in old:
+                    self._cache_drop(token_hash)
             session.add(
                 AuthSessionORM(
                     token_hash=self._hash_token(token),
-                    user_id=row.id,
-                    expires_at=datetime.now(timezone.utc) + SESSION_TTL,
+                    user_id=user_id,
+                    expires_at=now + SESSION_TTL,
+                    last_seen_at=now,
                 )
             )
+            if device_token and not self.is_trusted_device(user_id, device_token, session):
+                session.add(TrustedDeviceORM(device_hash=self._hash_token(device_token), user_id=user_id))
             session.commit()
-            return token, self._to_user(row)
+        return token, user
+
+    def user_id_for_login(self, username: str) -> Optional[int]:
+        """Identificador de la cuenta para una credencial de ingreso (usuario o
+        correo), sin revelar nada al cliente. Lo usa el límite de intentos."""
+        with self._session_factory() as session:
+            found = session.execute(
+                select(UserORM.id).where(UserORM.username == username)
+            ).scalar_one_or_none()
+            if found is None:
+                found = session.execute(
+                    select(UserORM.id).where(func.lower(UserORM.email) == username.lower())
+                ).scalars().first()
+            return found
+
+    def is_trusted_device(self, user_id: Optional[int], device_token: Optional[str],
+                          session: Optional[Session] = None) -> bool:
+        if not user_id or not device_token:
+            return False
+        try:
+            device_hash = self._hash_token(device_token)
+        except UnicodeEncodeError:
+            return False
+        query = select(TrustedDeviceORM.user_id).where(
+            TrustedDeviceORM.device_hash == device_hash, TrustedDeviceORM.user_id == user_id)
+        if session is not None:
+            return session.execute(query).first() is not None
+        with self._session_factory() as own:
+            return own.execute(query).first() is not None
 
     def create_teacher(
         self,
@@ -161,7 +318,7 @@ class AuthService:
         course_ids = list(course_ids or [])
         if not username or not full_name or not dni or not email:
             raise ValueError("DNI, apellidos, nombres y correo son obligatorios.")
-        temporary_password = username
+        temporary_password, temp_expires = new_initial_password(username, ROLE_TEACHER)
         with self._session_factory() as session:
             if session.execute(
                 select(UserORM.id).where(UserORM.username == username)
@@ -187,8 +344,9 @@ class AuthService:
                 dni=dni,
                 email=email,
                 phone_number=phone_number.strip() if phone_number and phone_number.strip() else None,
-                password_hash=hash_initial_student_password(temporary_password),
+                password_hash=hash_temporary_password(temporary_password),
                 must_change_password=True,
+                temp_password_expires_at=temp_expires,
                 role_id=teacher_role_id,
             )
             teacher.course_assignments = [
@@ -204,7 +362,7 @@ class AuthService:
         email = email.strip().lower()
         if not username or not full_name or not email:
             raise ValueError("Código, nombre y correo son obligatorios.")
-        temporary_password = username
+        temporary_password, temp_expires = new_initial_password(username)
         with self._session_factory() as session:
             if session.execute(
                 select(UserORM.id).where(UserORM.username == username)
@@ -221,8 +379,9 @@ class AuthService:
                 username=username,
                 full_name=full_name,
                 email=email,
-                password_hash=hash_initial_student_password(temporary_password),
+                password_hash=hash_temporary_password(temporary_password),
                 must_change_password=True,
+                temp_password_expires_at=temp_expires,
                 role_id=student_role_id,
             )
             session.add(student)
@@ -305,12 +464,17 @@ class AuthService:
                     )
 
                 if account is None:
+                    # Con la política `random` nadie conoce esta clave: el
+                    # docente o el Administrador la entrega con un
+                    # restablecimiento. Con `username` se conserva lo anterior.
+                    initial_password, initial_expires = new_initial_password(username)
                     account = UserORM(
                         username=username,
                         full_name=student.display_name,
                         email=email,
-                        password_hash=hash_initial_student_password(username),
+                        password_hash=hash_temporary_password(initial_password),
                         must_change_password=True,
+                        temp_password_expires_at=initial_expires,
                         role_id=student_role_id,
                     )
                     session.add(account)
@@ -336,7 +500,7 @@ class AuthService:
             return provisioned
 
     def reset_student_password(self, student_id: int) -> str:
-        temporary_password = secrets.token_urlsafe(18)
+        temporary_password = new_temporary_password()
         with self._session_factory() as session:
             student = session.execute(
                 select(UserORM)
@@ -349,10 +513,12 @@ class AuthService:
             ).scalar_one_or_none()
             if student is None:
                 raise LookupError(f"Estudiante {student_id} no encontrado.")
-            student.password_hash = hash_password(temporary_password)
+            student.password_hash = hash_temporary_password(temporary_password)
             student.must_change_password = True
+            student.temp_password_expires_at = _temp_expiry()
             session.execute(delete(AuthSessionORM).where(AuthSessionORM.user_id == student_id))
             session.commit()
+        self.invalidate_user(student_id)
         return temporary_password
 
     def students(self) -> list[dict]:
@@ -362,14 +528,18 @@ class AuthService:
                     RoleORM.name == ROLE_STUDENT, UserORM.active.is_(True)
                 ).order_by(UserORM.full_name, UserORM.id)
             ).scalars().all()
+            # REN-05: una consulta para todas las matrículas, no una por cuenta.
+            courses: dict[int, list[int]] = {}
+            for user_id, course_id in session.execute(
+                select(StudentORM.user_id, StudentORM.course_id)
+                .where(StudentORM.user_id.is_not(None), StudentORM.active.is_(True))
+                .distinct()
+                .order_by(StudentORM.course_id)
+            ).all():
+                courses.setdefault(user_id, []).append(course_id)
             result = []
             for student in students:
-                course_ids = session.execute(
-                    select(StudentORM.course_id)
-                    .where(StudentORM.user_id == student.id, StudentORM.active.is_(True))
-                    .distinct()
-                    .order_by(StudentORM.course_id)
-                ).scalars().all()
+                course_ids = courses.get(student.id, [])
                 result.append({
                     "id": student.id,
                     "username": student.username,
@@ -379,6 +549,15 @@ class AuthService:
                     "course_ids": list(course_ids),
                 })
             return result
+
+    def student_account_course_ids(self, account_user_id: int) -> set[int]:
+        """Cursos con matrícula activa de una cuenta de estudiante (H-005)."""
+        with self._session_factory() as session:
+            return set(session.execute(
+                select(StudentORM.course_id).where(
+                    StudentORM.user_id == account_user_id, StudentORM.active.is_(True)
+                )
+            ).scalars().all())
 
     def student_courses(self, student_id: int) -> list[dict]:
         with self._session_factory() as session:
@@ -472,7 +651,7 @@ class AuthService:
             ]
 
     def reset_teacher_password(self, teacher_id: int) -> str:
-        temporary_password = secrets.token_urlsafe(18)
+        temporary_password = new_temporary_password()
         with self._session_factory() as session:
             teacher = session.execute(
                 select(UserORM)
@@ -485,24 +664,63 @@ class AuthService:
             ).scalar_one_or_none()
             if teacher is None:
                 raise LookupError(f"Docente {teacher_id} no encontrado.")
-            teacher.password_hash = hash_password(temporary_password)
+            teacher.password_hash = hash_temporary_password(temporary_password)
             teacher.must_change_password = True
+            teacher.temp_password_expires_at = _temp_expiry()
             session.execute(
                 delete(AuthSessionORM).where(AuthSessionORM.user_id == teacher_id)
             )
             session.commit()
-            return temporary_password
+        self.invalidate_user(teacher_id)
+        return temporary_password
 
     def change_password(
-        self, user_id: int, new_password: str, session_token: Optional[str]
+        self,
+        user_id: int,
+        new_password: str,
+        session_token: Optional[str],
+        current_password: Optional[str] = None,
     ) -> AuthenticatedUser:
-        password_hash = hash_password(new_password)
+        """SEG-06: salvo en el cambio obligatorio del primer ingreso (la
+        cuenta acaba de autenticarse con su clave temporal), se exige la
+        contraseña vigente. La nueva no puede derivarse del usuario."""
         with self._session_factory() as session:
             user = session.get(UserORM, user_id)
             if user is None or not user.active:
                 raise LookupError("La cuenta no existe o está inactiva.")
+            current_hash, forced = user.password_hash, user.must_change_password
+            identifiers = [user.username, user.dni or ""]
+        if not forced:
+            if not current_password or not verify_password(current_password, current_hash):
+                raise WrongCurrentPasswordError()
+        lowered = new_password.casefold()
+        for identifier in identifiers:
+            identifier = (identifier or "").strip().casefold()
+            if len(identifier) >= 4 and identifier in lowered:
+                raise WeakPasswordError(
+                    "La contraseña no puede contener tu usuario, tu código ni tu DNI."
+                )
+        if current_password is not None and hmac.compare_digest(
+            new_password.encode("utf-8"), current_password.encode("utf-8")
+        ):
+            raise WeakPasswordError("La contraseña nueva debe ser distinta de la actual.")
+        # En el primer ingreso no se envía la clave actual. Solo se calcula el
+        # hash si la nueva tiene el largo de una temporal; la clave inicial igual
+        # al código ya la impide la regla anterior.
+        if forced and len(new_password) == TEMP_PASSWORD_LENGTH and verify_password(new_password, current_hash):
+            raise WeakPasswordError("La contraseña nueva debe ser distinta de la temporal.")
+        password_hash = hash_password(new_password)
+        with self._session_factory() as session:
+            user = session.get(UserORM, user_id, with_for_update=True)
+            if user is None or not user.active:
+                raise LookupError("La cuenta no existe o está inactiva.")
+            if user.password_hash != current_hash:
+                # Otra operación (p. ej. un restablecimiento) cambió la clave
+                # mientras se calculaba el hash: no se sobrescribe.
+                raise WrongCurrentPasswordError()
             user.password_hash = password_hash
             user.must_change_password = False
+            user.temp_password_expires_at = None
             if session_token:
                 current_token_hash = self._hash_token(session_token)
                 session.execute(
@@ -512,33 +730,104 @@ class AuthService:
                     )
                 )
             session.commit()
-            return self._to_user(user)
+            result = self._to_user(user)
+        self.invalidate_user(user_id)
+        return result
+
+    # ------------------------------------------------------------------
+    # Sesión por petición (REN-01: caché en memoria; SEG-08: inactividad)
+    # ------------------------------------------------------------------
+    _CACHE_MAX = 5000
+
+    def _cache(self) -> dict:
+        return self._auth_cache
+
+    def _cache_drop(self, token_hash: str) -> None:
+        with self._auth_cache_lock:
+            self._auth_epoch += 1
+            self._auth_cache.pop(token_hash, None)
+
+    def invalidate_user(self, user_id: int) -> None:
+        """Olvida las sesiones en caché de una cuenta (cambio o
+        restablecimiento de clave, baja, cierre de sesión)."""
+        with self._auth_cache_lock:
+            self._auth_epoch += 1
+            for token_hash in [k for k, v in self._auth_cache.items() if v[0].id == user_id]:
+                self._auth_cache.pop(token_hash, None)
+
+    def cached_user(self, token: Optional[str]) -> Optional[AuthenticatedUser]:
+        """Ruta rápida sin acceso a la base. Devuelve `None` si hay que consultar."""
+        ttl = settings.auth_cache_seconds()
+        if not token or ttl <= 0:
+            return None
+        try:
+            entry = self._cache().get(self._hash_token(token))
+        except UnicodeEncodeError:
+            return None
+        if entry is None or time.monotonic() - entry[1] > ttl:
+            return None
+        return entry[0]
 
     def user_for_token(self, token: Optional[str]) -> Optional[AuthenticatedUser]:
         if not token:
             return None
+        cached = self.cached_user(token)
+        if cached is not None:
+            return cached
+        try:
+            token_hash = self._hash_token(token)
+        except UnicodeEncodeError:
+            return None
+        now = datetime.now(timezone.utc)
+        epoch = self._auth_epoch
+        idle = timedelta(minutes=settings.session_idle_minutes())
         with self._session_factory() as session:
-            record = session.execute(
-                select(AuthSessionORM)
-                .where(
-                    AuthSessionORM.token_hash == self._hash_token(token),
-                    AuthSessionORM.expires_at > datetime.now(timezone.utc),
-                )
-            ).scalar_one_or_none()
-            if record is None or not record.user.active:
+            found = session.execute(
+                select(AuthSessionORM, UserORM, RoleORM.name)
+                .join(UserORM, UserORM.id == AuthSessionORM.user_id)
+                .join(RoleORM, RoleORM.id == UserORM.role_id)
+                .where(AuthSessionORM.token_hash == token_hash, AuthSessionORM.expires_at > now)
+            ).first()
+            if found is None or not found[1].active:
+                self._cache_drop(token_hash)
                 return None
-            return self._to_user(record.user)
+            record, user_row, role_name = found
+            last_seen = record.last_seen_at or record.created_at or now
+            if last_seen.tzinfo is None:
+                last_seen = last_seen.replace(tzinfo=timezone.utc)
+            if now - last_seen > idle:
+                session.execute(delete(AuthSessionORM).where(AuthSessionORM.token_hash == token_hash))
+                session.commit()
+                self._cache_drop(token_hash)
+                return None
+            if now - last_seen > timedelta(seconds=60):
+                record.last_seen_at = now      # como máximo una escritura por minuto y sesión
+                session.commit()
+            user = AuthenticatedUser(
+                id=user_row.id, username=user_row.username, full_name=user_row.full_name,
+                role=role_name, must_change_password=user_row.must_change_password,
+            )
+        if settings.auth_cache_seconds() > 0:
+            with self._auth_cache_lock:
+                # Si hubo una revocación durante la lectura, lo leído puede ser
+                # anterior a ella: se usa en esta petición, pero no se guarda.
+                if self._auth_epoch == epoch:
+                    if len(self._auth_cache) >= self._CACHE_MAX:
+                        self._auth_cache.clear()
+                    self._auth_cache[token_hash] = (user, time.monotonic())
+        return user
 
     def logout(self, token: Optional[str]) -> None:
         if not token:
             return
+        try:
+            token_hash = self._hash_token(token)
+        except UnicodeEncodeError:
+            return
         with self._session_factory() as session:
-            session.execute(
-                delete(AuthSessionORM).where(
-                    AuthSessionORM.token_hash == self._hash_token(token)
-                )
-            )
+            session.execute(delete(AuthSessionORM).where(AuthSessionORM.token_hash == token_hash))
             session.commit()
+        self._cache_drop(token_hash)
 
     def has_course_access(self, user: AuthenticatedUser, course_id: int) -> bool:
         if user.role == ROLE_ADMIN:
@@ -611,13 +900,15 @@ class AuthService:
                     RoleORM.name == ROLE_TEACHER
                 ).order_by(UserORM.full_name, UserORM.id)
             ).scalars().all()
+            courses: dict[int, list[int]] = {}
+            for teacher_id, course_id in session.execute(
+                select(TeacherCourseORM.teacher_id, TeacherCourseORM.course_id)
+                .order_by(TeacherCourseORM.course_id)
+            ).all():
+                courses.setdefault(teacher_id, []).append(course_id)
             result = []
             for teacher in teachers:
-                course_ids = session.execute(
-                    select(TeacherCourseORM.course_id)
-                    .where(TeacherCourseORM.teacher_id == teacher.id)
-                    .order_by(TeacherCourseORM.course_id)
-                ).scalars().all()
+                course_ids = courses.get(teacher.id, [])
                 result.append({
                     "id": teacher.id,
                     "username": teacher.username,
@@ -687,7 +978,9 @@ class AuthService:
                 phone_number.strip() if phone_number and phone_number.strip() else None
             )
             session.commit()
-            return self._teacher_response(teacher)
+            response = self._teacher_response(teacher)
+        self.invalidate_user(teacher_id)
+        return response
 
     def set_teacher_active(self, teacher_id: int, active: bool) -> dict:
         with self._session_factory() as session:
@@ -704,7 +997,9 @@ class AuthService:
                     delete(AuthSessionORM).where(AuthSessionORM.user_id == teacher_id)
                 )
             session.commit()
-            return self._teacher_response(teacher)
+            response = self._teacher_response(teacher)
+        self.invalidate_user(teacher_id)
+        return response
 
     def assign_courses(self, teacher_id: int, course_ids: List[int]) -> bool:
         with self._session_factory() as session:

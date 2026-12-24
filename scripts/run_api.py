@@ -10,6 +10,7 @@ Equivalente directo (si se prefiere invocar uvicorn a mano):
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -28,6 +29,8 @@ def main() -> None:
     import uvicorn
 
     args = parse_args()
+    if args.host in ("127.0.0.1", "localhost"):
+        os.environ.setdefault("APP_ENV", "development")   # uso local sin HTTPS
     uvicorn.run("src.api.main:app", host=args.host, port=args.port, reload=args.reload)
 
 

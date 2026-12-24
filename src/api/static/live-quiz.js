@@ -358,6 +358,7 @@ function renderLiveStage() {
   const mailStatus = {
     disabled: "Correo de resultados desactivado; configura SMTP para habilitarlo.",
     already_sent: "Los correos de resultados ya fueron enviados.",
+    queued: "Los resultados se están enviando por correo.",
     sent: `Resultados enviados a ${data.result_emails_sent} participante${data.result_emails_sent === 1 ? "" : "s"}${data.result_emails_skipped ? `; ${data.result_emails_skipped} sin correo válido` : ""}.`,
     partial_failure: `Se enviaron ${data.result_emails_sent} correos; ${data.result_emails_failed} fallaron${data.result_emails_skipped ? ` y ${data.result_emails_skipped} no tienen correo válido` : ""}.`,
     failed: "No se pudieron entregar los correos de resultados. Revisa el registro del servidor.",
@@ -378,10 +379,19 @@ async function fetchLiveTeacher() {
       || live.data.result_email_status !== data.result_email_status;
     live.data = data;
     live.fetchedAt = Date.now();
-    if (changed) renderLiveStage();
+    if (changed || live.offline) renderLiveStage();
+    live.offline = false;
   } catch (error) {
-    $("#live-stage-status").textContent = `Sin conexión con el servidor: ${error.message}`;
+    if (liveState.teacher !== live) return;
+    live.offline = true;
+    $("#live-stage-status").textContent = liveConnectionMessage(error);
   }
+}
+
+function liveConnectionMessage(error) {
+  return error.status
+    ? `No se pudo actualizar el quiz: ${error.message}`
+    : "Sin conexión. Se reintenta automáticamente…";
 }
 
 function tickLiveTimers() {
@@ -433,7 +443,12 @@ $("#live-advance")?.addEventListener("click", async () => {
   try {
     live.data = await api(
       `/courses/${live.courseId}/quick-activities/${live.activityId}/live/advance`,
-      { method: "POST" },
+      {
+        method: "POST",
+        // Lo que se ve en pantalla: si el tiempo se agota justo al pulsar, el
+        // servidor muestra los resultados en lugar de saltar de pregunta.
+        body: JSON.stringify({ from_phase: live.data.phase, from_position: live.data.position ?? null }),
+      },
     );
     live.fetchedAt = Date.now();
     renderLiveStage();
@@ -463,6 +478,21 @@ $("#live-fullscreen")?.addEventListener("click", () => {
 // Estudiante — responde desde su celular
 // --------------------------------------------------------------------------
 
+// Botones de colores. Al elegido se le ilumina el borde; una vez enviada la
+// respuesta siguen a la vista, sin poder pulsarse.
+function liveAnswerButtons(count, picks, locked) {
+  return `
+    <div class="student-live-options">
+      ${LIVE_COLOR_NAMES.slice(0, count || 0).map((color, index) => {
+        const picked = picks.includes(index);
+        return `
+        <button class="live-answer ${LIVE_COLORS[index]} ${picked ? "is-picked" : ""}" type="button"
+          data-live-answer="${index}" aria-pressed="${picked}" aria-label="${color}" title="${color}"
+          ${locked ? "disabled" : ""}></button>`;
+      }).join("")}
+    </div>`;
+}
+
 function renderStudentLive() {
   const live = liveState.student;
   const panel = $("#student-live");
@@ -478,6 +508,9 @@ function renderStudentLive() {
       <div><p class="eyebrow">QUIZ EN VIVO</p><h3>${escapeHtml(live.title)}</h3></div>
       ${data?.position ? `<span class="live-progress">Pregunta ${data.position} de ${data.question_count}</span>` : ""}
     </div>`;
+  // Salida para unirse a otro quiz si el docente dejó este sin terminar. No se
+  // ofrece durante la pregunta, para evitar pulsarla por error.
+  const exit = '<button class="student-live-exit" type="button" data-live-exit>Salir de este quiz</button>';
   if (!data) {
     panel.innerHTML = `${header}<p class="form-note">Conectando…</p>`;
     return;
@@ -489,7 +522,7 @@ function renderStudentLive() {
         <strong>¡Ya estás dentro!</strong>
         <p>Mira la pantalla del aula. El quiz empieza cuando tu docente lo indique.</p>
         <p class="form-note">${data.participant_count} participante${data.participant_count === 1 ? "" : "s"} conectado${data.participant_count === 1 ? "" : "s"}.</p>
-      </div>`;
+      </div>${exit}`;
     return;
   }
   if (data.phase === "question" && !data.answered) {
@@ -500,12 +533,7 @@ function renderStudentLive() {
     const body = data.kind === "open" ? `
       <input class="field" id="live-open-answer" maxlength="2000" autocomplete="off" placeholder="Escribe tu respuesta" value="${escapeHtml(live.text)}" />
       <button class="button button-add button-full" type="button" data-live-send ${live.sending ? "disabled" : ""}>Enviar</button>` : `
-      <div class="student-live-options">
-        ${LIVE_COLOR_NAMES.slice(0, data.option_count || 0).map((color, index) => `
-          <button class="live-answer ${LIVE_COLORS[index]}" type="button" data-live-answer="${index}"
-            style="color:#fff;font-size:2.5rem" aria-pressed="${live.picks.includes(index)}"
-            aria-label="${color}" title="${color}" ${live.sending ? "disabled" : ""}>${live.picks.includes(index) ? "✓" : ""}</button>`).join("")}
-      </div>
+      ${liveAnswerButtons(data.option_count, live.picks, live.sending)}
       ${multi ? `<button class="button button-add button-full" type="button" data-live-send
         ${live.sending || live.picks.length !== data.pick_count ? "disabled" : ""}>Enviar (${live.picks.length}/${data.pick_count})</button>` : ""}`;
     panel.innerHTML = `${header}
@@ -517,11 +545,14 @@ function renderStudentLive() {
   }
   if (data.phase === "question") {
     panel.innerHTML = `${header}
-      <div class="student-live-wait">
+      <div class="student-live-question">
+        <span class="live-timer" id="live-student-timer">${liveRemainingSeconds(data, live.fetchedAt)}</span>
+        <div class="student-live-sent">
         <strong>Respuesta enviada</strong>
         <p>${data.answer_text ? "Escribiste" : "Elegiste"} <b>${escapeHtml(data.answer_text || liveColorList(data.selected_options))}</b>. Espera a que se cierre la pregunta.</p>
-        <span class="live-timer" id="live-student-timer">${liveRemainingSeconds(data, live.fetchedAt)}</span>
-      </div>`;
+        </div>
+      </div>
+      ${data.kind === "open" ? "" : liveAnswerButtons(data.option_count, data.selected_options || [], true)}`;
     return;
   }
   if (data.phase === "reveal") {
@@ -533,7 +564,7 @@ function renderStudentLive() {
         ? `<div class="student-live-result is-right"><strong>¡Correcto!</strong><p>+${data.points} puntos</p></div>`
         : `<div class="student-live-result is-wrong"><strong>Incorrecto</strong><p>La respuesta era ${escapeHtml(data.kind === "open" ? data.accepted_answers.join(" / ") : liveColorList(data.correct_options))}.</p></div>`;
     panel.innerHTML = `${header}${result}
-      <p class="student-live-score">Total: <strong>${data.total_points ?? 0} pts</strong> · Puesto ${data.rank ?? "—"} de ${data.participant_count}</p>`;
+      <p class="student-live-score">Total: <strong>${data.total_points ?? 0} pts</strong> · Puesto ${data.rank ?? "—"} de ${data.participant_count}</p>${exit}`;
     return;
   }
   panel.innerHTML = `${header}${renderWolfFinale(data.leaderboard || data.podium, liveFinishElapsed(data, live.fetchedAt), {
@@ -546,6 +577,7 @@ function renderStudentLive() {
 async function fetchLiveStudent() {
   const live = liveState.student;
   if (!live || live.sending) return;
+  if (live.skipNext) { live.skipNext = false; live.skipped = true; return; }
   try {
     const data = await api(`/student/quick-activities/${live.activityId}/live`);
     if (liveState.student !== live) return;
@@ -555,21 +587,39 @@ async function fetchLiveStudent() {
     const phaseChanged = !live.data || live.data.phase !== data.phase || live.data.position !== data.position;
     live.data = data;
     live.fetchedAt = Date.now();
+    if (live.offline) { live.offline = false; setJoinStatus(""); }
     if (changed) renderStudentLive();
     // En el celular, cada pregunta nueva o resultado queda a la vista.
     if (phaseChanged) $("#student-live")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // REN-02: quien ya respondió solo espera el cierre de la pregunta, que
+    // ocurre por tiempo; mientras tanto consulta la mitad de veces. Antes de
+    // una pregunta nueva se mantiene el ritmo normal para no restarle tiempo.
+    live.skipNext = data.phase === "question" && data.answered === true && !live.skipped;
+    live.skipped = false;
     if (data.phase === "finished") {
       clearInterval(live.timer);
+      rememberLiveActivity(null);
       if (typeof loadStudentSubmissions === "function") loadStudentSubmissions();
     }
   } catch (error) {
-    setJoinStatus(`Sin conexión con el quiz: ${error.message}`, true);
+    if (liveState.student !== live) return;
+    if ([403, 404, 410].includes(error.status)) {
+      // Ya no participa (retiro del curso, quiz inexistente): vuelve al código.
+      stopStudentLive();
+      rememberLiveActivity(null);
+      $("#student-join-form").hidden = false;
+      setJoinStatus(error.message, true);
+      return;
+    }
+    live.offline = true;
+    setJoinStatus(liveConnectionMessage(error), true);
   }
 }
 
 function startStudentLive(activity) {
   stopStudentLive();
   setJoinStatus("");
+  rememberLiveActivity(activity);
   liveState.student = { activityId: activity.id, title: activity.title, data: null, fetchedAt: 0 };
   renderStudentLive();
   fetchLiveStudent();
@@ -588,6 +638,7 @@ $("#student-live")?.addEventListener("click", async (event) => {
   const live = liveState.student;
   if (event.target.closest("[data-live-exit]")) {
     stopStudentLive();
+    rememberLiveActivity(null);
     $("#student-join-form").hidden = false;
     $("#student-join-code").value = "";
     return;
@@ -605,6 +656,7 @@ $("#student-live")?.addEventListener("click", async (event) => {
       renderStudentLive();
       return;
     }
+    live.picks = [index]; // se ilumina al tocarlo, sin esperar al servidor
     answer = { selected_options: [index] };
   } else {
     answer = { selected_options: live.picks };
@@ -618,7 +670,9 @@ $("#student-live")?.addEventListener("click", async (event) => {
     });
     live.data = { ...live.data, answered: true, ...answer };
   } catch (error) {
-    setJoinStatus(error.message, true);
+    if (live.data.pick_count === 1) live.picks = []; // no se registró: puede tocar de nuevo
+    setJoinStatus(error.status ? error.message : "No se envió: sin conexión. Vuelve a tocar tu respuesta.", true);
+    live.offline = true; // el aviso se retira en la siguiente consulta correcta
   } finally {
     live.sending = false;
     renderStudentLive();

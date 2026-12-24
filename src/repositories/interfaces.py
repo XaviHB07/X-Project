@@ -259,7 +259,12 @@ class StudentAccountRepository(ABC):
         full_name: str,
         email: Optional[str],
         password_hash: str,
+        temp_password_expires_at: Optional[datetime] = None,
     ) -> StudentAccount: ...
+
+    @abstractmethod
+    def has_enrollments_outside_course(self, account_id: int, course_id: int) -> bool:
+        """H-005: ¿la cuenta tiene matrículas en cursos distintos de `course_id`?"""
 
 
 class StudentRepository(ABC):
@@ -479,6 +484,11 @@ class DecisionRunRepository(ABC):
     @abstractmethod
     def get(self, decision_run_id: int) -> Optional[DecisionRun]: ...
 
+    def find_by_request(self, class_session_id: int, request_id: str):
+        """REN-06 (H-033): decisión ya registrada con esa clave en la sesión,
+        como `(DecisionRun, ids considerados, ids seleccionados)`, o `None`."""
+        return None
+
 
 class EventRepository(ABC):
     """Log de eventos de selección: la traza de auditoría detallada que
@@ -575,6 +585,12 @@ class ParticipationRepository(ABC):
 
 
 class StudentReviewRequestRepository(ABC):
+    def has_open_request(
+        self, student_user_id: int, participation_id: Optional[int], evaluation_result_id: Optional[int]
+    ) -> bool:
+        """H-028: ¿ya hay una solicitud pendiente o en revisión para esa nota?"""
+        return False
+
     @abstractmethod
     def create_for_visible_target(
         self,

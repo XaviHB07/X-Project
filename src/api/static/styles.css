@@ -1,4 +1,101 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap");
+/* Tipografías alojadas en el propio proyecto (DM Sans y Fraunces, licencia
+   SIL OFL 1.1): sin peticiones a terceros. */
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/assets/assets/fonts/DMSans-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/assets/assets/fonts/Fraunces-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/assets/assets/fonts/Fraunces-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/assets/assets/fonts/Fraunces-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/assets/assets/fonts/Fraunces-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 :root {
   color-scheme: light;
@@ -244,6 +341,7 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .cycle-edit-form { display: grid; flex: 1; grid-template-columns: minmax(140px, 1fr) repeat(2, minmax(130px, .7fr)) auto auto; gap: 8px; align-items: end; padding: 10px 0; }
 .cycle-edit-form .field { height: 36px; }
 .cycle-edit-form .cycle-field span { color: var(--muted); font-size: 10px; }
+@media (max-width: 1080px) { .cycle-create-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 860px) { .cycle-edit-form { grid-template-columns: 1fr; } }
 .teacher-assignment-card > .panel-heading { margin-bottom: 16px; }
 .teacher-assignment-card > .form-label { display: block; margin-bottom: 7px; }
@@ -830,7 +928,7 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
   .cycle-create-fields { grid-template-columns: 1fr; }
   .cycle-create-fields button { width: 100%; }
   .cycle-row { flex-wrap: wrap; padding: 12px 0; }
-  .cycle-actions, .cycle-edit-form { width: 100%; margin-left: 46px; }
+  .cycle-actions, .cycle-edit-form { width: auto; max-width: 100%; margin-left: 46px; }
   .student-account-row { align-items: stretch; flex-direction: column; }
   .student-account-row > .button { width: 100%; }
   .student-course-cards { grid-template-columns: 1fr; }
@@ -1242,7 +1340,7 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .place-3 .live-podium-block { height: 80px; background: #e7a9a0; }
 .live-podium-step.is-empty { opacity: .35; }
 .live-final .live-board { width: min(560px, 100%); }
-.live-finale-view { display: grid; justify-items: center; gap: 14px; }
+.live-finale-view { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; }
 .live-final-ranking { width: min(980px, 100%); padding: 14px 18px; border: 1px solid rgb(170 120 255 / 28%); border-radius: 10px; background: #10152a; color: white; }
 .live-final-ranking h4 { margin: 0 0 10px; color: #e0c3ff; font-size: 13px; letter-spacing: .1em; }
 .live-final-ranking-scroll { max-height: min(34vh, 300px); overflow: auto; overscroll-behavior: contain; border-radius: 6px; scrollbar-color: #9c70e8 #1a2038; }
@@ -1379,7 +1477,7 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 }
 
 /* Quiz en vivo en el celular del estudiante */
-.student-live { display: grid; gap: 14px; margin: 14px 0 22px; padding: 18px; border-radius: 8px; background: #0d2557; color: white; }
+.student-live { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 14px 0 22px; padding: 18px; border-radius: 8px; background: #0d2557; color: white; }
 .student-live-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .student-live-head .eyebrow { color: var(--lime); }
 .student-live-head h3 { margin: 2px 0 0; font-family: Fraunces, Georgia, serif; font-size: 22px; font-weight: 500; }
@@ -1393,12 +1491,25 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .student-live-question { display: flex; align-items: center; gap: 14px; }
 .student-live-question .live-timer { flex: 0 0 auto; min-width: 54px; height: 54px; font-size: 22px; }
 .student-live-instruction { margin: 0; color: #f0e9ff; font-size: 15px; font-weight: 600; line-height: 1.4; }
-.student-live-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.live-answer { min-height: 100px; padding: 14px; border: 2px solid rgb(255 255 255 / 65%); border-radius: 14px; box-shadow: 0 6px 16px rgb(0 0 0 / 22%), inset 0 1px 0 rgb(255 255 255 / 25%); cursor: pointer; transition: transform .12s ease, filter .12s ease; }
+.student-live-options { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.live-answer { min-height: clamp(64px, 14vh, 110px); padding: 14px; border: 2px solid rgb(255 255 255 / 65%); border-radius: 14px; box-shadow: 0 6px 16px rgb(0 0 0 / 22%), inset 0 1px 0 rgb(255 255 255 / 25%); cursor: pointer; transition: transform .12s ease, filter .12s ease; }
 .live-answer:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-2px); }
-.live-answer:disabled { cursor: wait; opacity: .65; }
+button.live-answer:disabled { cursor: default; opacity: 1; }
 .live-answer:active { transform: scale(.98); }
 .live-answer:focus-visible { outline: 3px solid white; outline-offset: 2px; }
+/* Color elegido: se ilumina solo el borde; los colores no cambian. */
+.live-answer.live-red { --glow: #ff8a8a; }
+.live-answer.live-blue { --glow: #7fb0ff; }
+.live-answer.live-yellow { --glow: #ffd866; }
+.live-answer.live-green { --glow: #7be8a8; }
+.live-answer.is-picked { border-color: white; box-shadow: 0 0 0 4px white, 0 0 22px 9px var(--glow); animation: live-pick .35s ease-out; }
+@keyframes live-pick { 0% { box-shadow: 0 0 0 0 white, 0 0 0 0 var(--glow); } 60% { box-shadow: 0 0 0 5px white, 0 0 34px 15px var(--glow); } 100% { box-shadow: 0 0 0 4px white, 0 0 22px 9px var(--glow); } }
+@media (prefers-reduced-motion: reduce) { .live-answer.is-picked { animation: none; } }
+.student-live-exit { justify-self: center; min-height: 40px; padding: 6px 14px; border: 0; background: transparent; color: #a9c4ea; font-size: 13px; text-decoration: underline; cursor: pointer; }
+.student-live-exit:focus-visible { outline: 3px solid white; }
+.student-live-sent { display: grid; gap: 2px; }
+.student-live-sent strong { font-size: 19px; }
+.student-live-sent p { margin: 0; color: #cfe0f4; font-size: 14px; overflow-wrap: anywhere; }
 .student-live-result { display: grid; justify-items: center; gap: 6px; padding: 24px 12px; border-radius: 8px; text-align: center; }
 .student-live-result strong { font-size: 26px; }
 .student-live-result p { margin: 0; }
@@ -1409,7 +1520,61 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .student-live-score { margin: 0; color: #cfe0f4; text-align: center; }
 .student-live .live-board { margin-top: 0; }
 .student-live .button-add { justify-self: center; background: var(--lime); color: var(--forest); }
-@media (max-width: 420px) { .student-live-options { grid-template-columns: 1fr; } }
+@media (max-width: 420px) and (min-height: 600px) { .student-live-options { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .student-live { padding: 14px; }
+  .student-live-head h3 { font-size: 19px; overflow-wrap: anywhere; }
+  .student-live-head .live-progress { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* Pantalla del docente y clasificación en celulares y tabletas */
+@media (max-width: 760px), (max-height: 520px) {
+  .live-stage { width: 100vw; height: 100vh; height: 100dvh; border-radius: 0; }
+  .live-stage-bar, .live-stage-footer { padding: 10px 14px; }
+  .live-stage-bar h2 { font-size: 18px; overflow-wrap: anywhere; }
+  .live-stage-bar > div:first-child { min-width: 0; }
+  .live-stage-tools { flex: 0 0 auto; }
+  .live-stage-body { padding: 14px; }
+  .live-lobby { height: auto; gap: 16px; }
+  .live-qr { width: min(64vw, 46vh, 300px); height: auto; aspect-ratio: 1; }
+  .live-big-code { font-size: clamp(34px, 12vw, 72px); letter-spacing: .08em; }
+  .live-lobby-hint { font-size: 15px; }
+  .live-participants { justify-content: center; max-height: none; }
+  .live-prompt { margin: 14px 0; overflow-wrap: anywhere; }
+  .live-option { min-height: 58px; padding: 10px 14px; }
+  .live-options { gap: 10px; }
+  .live-option-text { min-width: 0; overflow-wrap: anywhere; }
+}
+@media (max-width: 560px) {
+  .live-stage-footer { flex-direction: column; align-items: stretch; gap: 8px; }
+  .live-stage-footer .form-note:empty { display: none; }
+  .live-stage-footer .button-add { width: 100%; }
+  .live-question-head { flex-wrap: wrap; }
+  .live-question-head .live-timer { min-width: 52px; height: 52px; font-size: 22px; }
+  .live-question-head .live-timer.is-done { min-width: 0; height: 36px; font-size: 14px; }
+  .live-answered { font-size: 13px; }
+  .live-final-ranking { padding: 12px; }
+  .live-final-ranking-scroll { max-height: none; }
+  .live-final-ranking-table { display: block; min-width: 0; }
+  .live-final-ranking-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .live-final-ranking-table tbody { display: block; }
+  .live-final-ranking-table tbody tr { display: grid; grid-template-columns: 40px repeat(3, auto) minmax(0, 1fr); align-items: baseline; gap: 2px 12px; padding: 9px 8px; border-bottom: 1px solid rgb(255 255 255 / 10%); }
+  .live-final-ranking-table tbody th, .live-final-ranking-table tbody td { padding: 0; border: 0; white-space: normal; }
+  .live-final-ranking-table tbody td:nth-of-type(1) { grid-row: 1; grid-column: 1; font-weight: 700; }
+  .live-final-ranking-table tbody th { grid-row: 1; grid-column: 2 / 6; padding-right: 92px; overflow-wrap: anywhere; }
+  .live-final-ranking-table tbody td:nth-of-type(5) { grid-row: 1; grid-column: 4 / 6; justify-self: end; font-weight: 700; }
+  .live-final-ranking-table tbody td:nth-of-type(n+2):nth-of-type(-n+4) { grid-row: 2; color: #cfc6ea; font-size: 12px; }
+  .live-final-ranking-table tbody td:nth-of-type(2) { grid-column: 2; }
+  .live-final-ranking-table tbody td:nth-of-type(2)::before { content: "✓ "; color: #7be8a8; }
+  .live-final-ranking-table tbody td:nth-of-type(3)::before { content: "✗ "; color: #ff9c9c; }
+  .live-final-ranking-table tbody td:nth-of-type(4)::before { content: "Sin responder: "; }
+}
+@media (max-height: 520px) and (min-width: 561px) {
+  .live-lobby { grid-template-columns: auto minmax(0, 1fr); align-items: start; justify-items: start; text-align: left; }
+  .live-qr { width: min(34vw, 62vh); }
+  .live-participants { justify-content: flex-start; }
+  .live-options { grid-template-columns: 1fr 1fr; }
+}
 
 /* Escanear QR */
 .scan-qr-button { justify-self: start; margin-top: 4px; border: 1px dashed var(--line); }
@@ -1418,6 +1583,11 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 #qr-scanner-status.is-error { color: var(--danger); }
 
 /* HU-Q4: resultados de la actividad */
+@media (max-width: 760px) {
+  .quick-responses .panel-heading { flex-wrap: wrap; gap: 10px; }
+  .quick-responses .panel-heading > div { min-width: 0; }
+  .quick-responses .cycle-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: 0; }
+}
 .quick-panel-switch { display: inline-flex; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; }
 .quick-panel-switch .button { border: 0; border-radius: 0; }
 .quick-panel-switch .button.is-active { background: var(--forest); color: white; }

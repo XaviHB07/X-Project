@@ -190,6 +190,10 @@ class UserORM(Base):
         Boolean, default=False, server_default=false(), nullable=False
     )
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id"), nullable=False)
+    # SEG-01: la clave temporal (alta o restablecimiento) vence. NULL = sin vencimiento.
+    temp_password_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
@@ -220,8 +224,54 @@ class AuthSessionORM(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # SEG-08: última actividad, para el cierre por inactividad.
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped["UserORM"] = relationship(back_populates="sessions")
+
+
+class AuthAttemptORM(Base):
+    """SEG-02: eventos para los límites de frecuencia (solo fallos e intentos
+    contados; nunca contraseñas). Ver `services/rate_limit_service.py`."""
+
+    __tablename__ = "auth_attempts"
+    __table_args__ = (Index("ix_auth_attempts_scope_key_created", "scope", "key", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    key: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class GradeAuditORM(Base):
+    """SEG-10 (H-010): historial de cambios de calificación. Solo se insertan
+    filas; nunca se modifican ni se borran desde la aplicación."""
+
+    __tablename__ = "grade_audit"
+    __table_args__ = (Index("ix_grade_audit_course_created", "course_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    entity: Mapped[str] = mapped_column(String(32), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    course_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    student_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    field: Mapped[str] = mapped_column(String(32), nullable=False)
+    old_value: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    new_value: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TrustedDeviceORM(Base):
+    """SEG-02: navegadores desde los que una cuenta ya ingresó correctamente.
+    Se guarda el SHA-256 del identificador de la cookie `aula_device`."""
+
+    __tablename__ = "trusted_devices"
+
+    device_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class CourseORM(Base):

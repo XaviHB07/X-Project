@@ -9,3 +9,10 @@ __pycache__/
 *.db
 outputs/
 venv
+# Archivos de entorno con cualquier nombre (p. ej. Lobo-feroz.env)
+*.env
+# Artefactos de pruebas
+.coverage
+informe_pruebas.html
+htmlcov/
+.pytest_cache/

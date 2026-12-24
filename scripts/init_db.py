@@ -34,7 +34,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     ctx = build_app_context(config_path=args.config, create_tables=True)
-    print(f"Base de datos inicializada en: {ctx.config.database_url}")
+    from sqlalchemy.engine import make_url
+    # Nunca se imprime la contraseña de la base (H-034).
+    print(f"Base de datos inicializada en: {make_url(ctx.config.database_url).render_as_string(hide_password=True)}")
     print("Tablas creadas (o ya existentes): roles, users, auth_sessions, teacher_courses, "
           "academic_cycles, courses, students, student_state, "
           "class_sessions, syllabus_entries, session_attendance, decision_runs, selection_events, "

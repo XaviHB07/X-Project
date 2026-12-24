@@ -61,6 +61,8 @@ from src.strategies.registry import SelectorRegistry
 UnitOfWorkFactory = Callable[[], UnitOfWork]
 
 
+from src.services.errors import InvalidSelectionStudentsError
+
 class NoEligibleStudentsError(ValueError):
     """Ninguno de los `student_id` pedidos tiene estado registrado.
 
@@ -169,6 +171,22 @@ class SelectionService:
                         "La sesión no tiene estudiantes marcados como presentes."
                     )
 
+            # H-030: todos los estudiantes deben ser del curso de la sesión y
+            # estar activos. Sin esta comprobación, un docente podía incluir
+            # (y después calificar) a un estudiante de otro curso.
+            roster_ids = {s.id for s in uow.students.list_by_course(course_id)}
+            foreign = sorted(set(present_student_ids) - roster_ids)
+            if foreign and len(foreign) == len(set(present_student_ids)):
+                # Ninguno es del curso: se conserva la respuesta anterior (404).
+                raise NoEligibleStudentsError(
+                    "Ninguno de los estudiantes indicados tiene estado registrado. "
+                    "¿Se llamó a StudentRepository.get_or_create() para ellos?"
+                )
+            if foreign:
+                raise InvalidSelectionStudentsError(
+                    "Algunos estudiantes indicados no pertenecen a este curso o están retirados."
+                )
+
             # Lectura CON bloqueo (equivalente a `SELECT ... FOR UPDATE`,
             # ver `repositories/sqlalchemy/repository_impl.py`): desde
             # aquí y hasta el commit()/rollback() de este `with`, ninguna
@@ -182,6 +200,23 @@ class SelectionService:
                     "Ninguno de los estudiantes indicados tiene estado registrado. "
                     "¿Se llamó a StudentRepository.get_or_create() para ellos?"
                 )
+
+            # REN-06 (H-033): con las filas ya bloqueadas, una petición
+            # repetida con la misma clave devuelve la decisión existente en
+            # lugar de registrar otra (doble clic, reintento de red).
+            if request_id:
+                previous = uow.decision_runs.find_by_request(class_session_id, request_id)
+                if previous is not None:
+                    run, considered_ids, previous_selected = previous
+                    return DecisionResult(
+                        decision_run_id=run.id,
+                        class_session_id=class_session_id,
+                        method_name=run.method_name,
+                        considered_student_ids=considered_ids,
+                        selected_student_ids=previous_selected,
+                        created_at=run.created_at,
+                        request_id=request_id,
+                    )
 
             considered_before: Dict[int, Candidate] = {c.student_id: c for c in candidates}
 

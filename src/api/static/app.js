@@ -265,7 +265,9 @@ async function api(path, options = {}) {
     const detail = Array.isArray(body?.detail)
       ? body.detail.map((item) => item.msg).join("; ")
       : body?.detail;
-    throw new Error(detail || `Error ${response.status}: no se pudo completar la solicitud.`);
+    const failure = new Error(detail || `Error ${response.status}: no se pudo completar la solicitud.`);
+    failure.status = response.status; // sin `status`, el servidor no respondió
+    throw failure;
   }
   return body;
 }
@@ -329,7 +331,7 @@ async function loadAuthenticatedData(user) {
     // HU-Q5: si el estudiante llegó desde el enlace del QR, abre directamente
     // la vista para unirse a la actividad.
     state.studentPortalView =
-      typeof pendingJoinCode === "function" && pendingJoinCode() ? "activity" : "courses";
+      typeof pendingJoinCode === "function" && (pendingJoinCode() || pendingLiveActivity()) ? "activity" : "courses";
     setAppView(state.appView);
     try {
       state.studentCourses = await api("/student/courses");
@@ -2146,7 +2148,8 @@ function setApiStatus(isOnline) {
 
 async function checkApi() {
   try {
-    await api("/health");
+    const health = await api("/health");
+    $("#api-docs-link").hidden = health?.docs !== true;   // solo existe en desarrollo
     setApiStatus(true);
   } catch {
     setApiStatus(false);
@@ -3609,7 +3612,7 @@ elements.studentAccountForm.addEventListener("submit", async (event) => {
     elements.studentAccountForm.reset();
     showTemporaryPassword(
       temporary_password,
-      `Contraseña inicial igual al código de ${account.full_name}. Deberá cambiarla al ingresar.`,
+      `Contraseña inicial de ${account.full_name}. Deberá cambiarla al ingresar.`,
       account.username,
     );
   } catch (error) {
@@ -3762,7 +3765,7 @@ elements.createTeacherForm.addEventListener("submit", async (event) => {
   setBusy(elements.createTeacherSubmit, true, "Registrando...");
   try {
     // HU-A8: apellidos y nombres por separado. HU-A4: sin usuario explícito,
-    // el usuario (y la contraseña inicial) es el DNI.
+    // el usuario es el DNI; la contraseña temporal la genera el servidor.
     const payload = {
       last_names: $("#teacher-last-names").value.trim(),
       first_names: $("#teacher-first-names").value.trim(),
@@ -3790,7 +3793,7 @@ elements.createTeacherForm.addEventListener("submit", async (event) => {
     if (temporaryPassword) {
       showTemporaryPassword(
         temporaryPassword,
-        `Cuenta creada para ${teacher.full_name}. Usuario: ${teacher.username}. La contraseña inicial es igual al usuario y deberá cambiarla al ingresar.`,
+        `Cuenta creada para ${teacher.full_name}. Usuario: ${teacher.username}. Entrega la contraseña temporal de forma privada; vence y deberá cambiarla al ingresar.`,
         teacher.username,
       );
     } else {
@@ -3935,7 +3938,7 @@ $("#enroll-form").addEventListener("submit", async (event) => {
     if (student.temporary_password) {
       showTemporaryPassword(
         student.temporary_password,
-        `La contraseña inicial de ${student.display_name} es su código. Deberá cambiarla al ingresar.`,
+        `Contraseña inicial de ${student.display_name}. Deberá cambiarla al ingresar.`,
         student.account_username,
       );
     } else {
@@ -4047,11 +4050,16 @@ async function runStageSpin() {
     if (sessionLabel) payload.session_label = sessionLabel;
   }
   if (payload.method === "weighted_softmax") payload.method_params = { tau: Number($("#tau-input").value) };
+  // REN-06: la misma clave hasta recibir respuesta. Si la red falla y se
+  // reintenta, el servidor devuelve la selección ya hecha en vez de otra.
+  flow.requestId = flow.requestId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  payload.request_id = flow.requestId;
   const stage = prepareSelectionStage(candidates);
   try {
     const result = await api(`/courses/${state.course.id}/sessions/select`, {
       method: "POST", body: JSON.stringify(payload),
     });
+    flow.requestId = null;
     flow.classSessionId = result.class_session_id;
     $("#metric-last-run").textContent = `#${result.decision_run_id}`;
     const remainingAnimation = Math.max(0, selectionAnimationDuration - (performance.now() - stage.startedAt));
@@ -4899,7 +4907,7 @@ function renderImportResult(result) {
   const accounts = (result.created_accounts || []).map((account) => `
     <li><strong>${escapeHtml(account.full_name)}</strong> · ${escapeHtml(account.email || "Sin correo")}
       · Usuario: <code>${escapeHtml(account.username)}</code>
-      · Contraseña inicial (código): <code>${escapeHtml(account.temporary_password)}</code></li>
+      · Contraseña inicial: <code>${escapeHtml(account.temporary_password)}</code></li>
   `).join("");
   const updatedAccounts = (result.updated_accounts || []).map((account) => `
     <li>Fila ${account.row_number}: <strong>${escapeHtml(account.full_name)}</strong>
@@ -4909,7 +4917,7 @@ function renderImportResult(result) {
   elements.importResult.innerHTML = `<strong>${result.total_rows} fila${result.total_rows === 1 ? "" : "s"} leída${result.total_rows === 1 ? "" : "s"}:</strong> ${parts.join(" · ")}`
     + (errors ? `<p class="import-errors-title">${result.errors.length} fila${result.errors.length === 1 ? "" : "s"} con problemas (no se importaron):</p><ul>${errors}</ul>` : "")
     + (warnings ? `<p class="import-errors-title">Observaciones</p><ul>${warnings}</ul>` : "")
-    + (accounts ? `<div class="import-account-credentials"><p><strong>Contraseñas iniciales (código del estudiante)</strong> · Se deben cambiar al primer ingreso.</p><button class="button button-quiet" id="copy-import-passwords" type="button">Copiar accesos</button><ul>${accounts}</ul></div>` : "")
+    + (accounts ? `<div class="import-account-credentials"><p><strong>Contraseñas iniciales</strong> · Se deben cambiar al primer ingreso.</p><button class="button button-quiet" id="copy-import-passwords" type="button">Copiar accesos</button><ul>${accounts}</ul></div>` : "")
     + (updatedAccounts ? `<div class="import-account-credentials"><p><strong>Usuarios de cuentas existentes</strong> · La contraseña no cambió.</p><ul>${updatedAccounts}</ul></div>` : "");
   elements.importResult.classList.toggle("has-errors", result.errors.length > 0);
   elements.importResult.hidden = false;

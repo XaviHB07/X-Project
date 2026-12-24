@@ -11,7 +11,7 @@ from src.services.auth_service import hash_password  # noqa: E402
 
 
 def main() -> None:
-    password = getpass.getpass("New password (minimum 12 characters): ")
+    password = getpass.getpass("New password (minimum 8 characters): ")
     confirmation = getpass.getpass("Confirm password: ")
     if password != confirmation:
         raise SystemExit("Passwords do not match.")

@@ -1,0 +1,32 @@
+# Servidor propio o equipo local: aplicación + PostgreSQL persistente.
+# Los secretos se leen del entorno (o de un archivo .env NO versionado):
+#   POSTGRES_PASSWORD, ADMIN_USERNAME, ADMIN_PASSWORD, PUBLIC_BASE_URL
+# La aplicación solo escucha en 127.0.0.1; la publica el servidor HTTPS.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: lobo
+      POSTGRES_DB: lobo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?definir}
+    volumes: [datos:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U lobo"], interval: 5s, retries: 20}
+    restart: unless-stopped
+  app:
+    build: .
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      DATABASE_URL: postgresql://lobo:${POSTGRES_PASSWORD}@db:5432/lobo
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?definir}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?definir}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?definir}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+    ports: ["127.0.0.1:8000:8000"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+volumes:
+  datos:

@@ -1,0 +1,16 @@
+# Dependencias directas de PRODUCCIÓN. Tras editar, regenerar:
+#   pip-compile --generate-hashes --strip-extras requirements.in
+numpy
+SQLAlchemy>=2.0
+psycopg[binary]>=3.1        # PostgreSQL
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.5
+python-multipart            # carga de archivos
+pyyaml
+argon2-cffi>=23.1           # hash de contraseñas
+segno                       # códigos QR
+openpyxl                    # lista de estudiantes
+python-docx
+python-pptx
+pypdf

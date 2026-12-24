@@ -27,6 +27,7 @@ from src.repositories.sqlalchemy.models import (
     WaygroundActivityORM,
     WaygroundResultORM,
 )
+from src.services.material_service import MAX_OFFICE_ENTRIES, MAX_OFFICE_UNCOMPRESSED_BYTES
 
 SessionFactory = Callable[[], Session]
 MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024
@@ -274,7 +275,24 @@ def _parse_csv(file_data: bytes) -> dict:
     return parsed
 
 
+def _check_xlsx_package(file_data: bytes) -> None:
+    """Rechaza paquetes .xlsx con demasiados componentes o que se expanden en exceso."""
+    try:
+        with zipfile.ZipFile(BytesIO(file_data)) as archive:
+            entries = archive.infolist()
+            if (
+                len(entries) > MAX_OFFICE_ENTRIES
+                or sum(entry.file_size for entry in entries) > MAX_OFFICE_UNCOMPRESSED_BYTES
+            ):
+                raise WaygroundImportError(
+                    "El contenido descomprimido del reporte supera el límite permitido."
+                )
+    except zipfile.BadZipFile as exc:
+        raise WaygroundImportError("El archivo Excel está dañado o no es un .xlsx válido.") from exc
+
+
 def _parse_xlsx(file_data: bytes) -> dict:
+    _check_xlsx_package(file_data)
     try:
         workbook = load_workbook(BytesIO(file_data), read_only=True, data_only=True)
     except (InvalidFileException, zipfile.BadZipFile, OSError, ValueError) as exc:

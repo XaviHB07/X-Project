@@ -489,10 +489,17 @@ class InMemoryStudentAccountRepository(StudentAccountRepository):
         self._db.student_accounts[account_id] = updated
         return updated
 
+    def has_enrollments_outside_course(self, account_id: int, course_id: int) -> bool:
+        return any(
+            s.user_id == account_id and s.course_id != course_id
+            for s in self._db.students.values()
+        )
+
     def create_student(
-        self, username: str, full_name: str, email: Optional[str], password_hash: str
+        self, username: str, full_name: str, email: Optional[str], password_hash: str,
+        temp_password_expires_at=None,
     ) -> StudentAccount:
-        del password_hash
+        del password_hash, temp_password_expires_at
         if self.get_by_username(username) is not None:
             raise ValueError("Ese nombre de usuario ya está registrado.")
         account = StudentAccount(
@@ -1122,6 +1129,15 @@ class InMemoryCourseEvaluationRepository(CourseEvaluationRepository):
 class InMemoryStudentReviewRequestRepository(StudentReviewRequestRepository):
     def __init__(self, db: InMemoryDatabase):
         self._db = db
+
+    def has_open_request(self, student_user_id, participation_id, evaluation_result_id) -> bool:
+        return any(
+            r.student_user_id == student_user_id
+            and r.status in ("pending", "in_review")
+            and r.participation_id == participation_id
+            and r.evaluation_result_id == evaluation_result_id
+            for r in self._db.review_requests.values()
+        )
 
     def create_for_visible_target(
         self,

@@ -1,10 +1,14 @@
-# Configuracion de despliegue para Render (o cualquier hosting con buildpacks).
+# Configuración de despliegue para Render (o cualquier hosting con buildpacks).
 #
-# Render lee este archivo: define COMO construir e iniciar la aplicacion.
-# No reemplaza a Dockerfile; son dos caminos distintos al mismo resultado.
+# Los valores marcados con `sync: false` son secretos: se escriben en el panel
+# del proveedor y nunca en este archivo ni en el repositorio.
 #
-# Por que Render y no otra cosa: da Postgres gratis, HTTPS automatico y
-# deploy desde GitHub. Para una demo de catedra alcanza de sobra.
+# IMPORTANTE (documentación oficial de Render, diciembre de 2026):
+#   * La base PostgreSQL gratuita se ELIMINA 30 días después de crearse y no
+#     admite copias de seguridad. No sirve para un ciclo académico: usar una
+#     base que no caduque (ver la guía de despliegue) y dejar DATABASE_URL
+#     como secreto.
+#   * El plan gratuito bloquea los puertos SMTP: el correo queda desactivado.
 
 services:
   - type: web
@@ -12,35 +16,41 @@ services:
     runtime: python
     plan: free
     region: oregon
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn src.api.main:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install --require-hashes -r requirements.txt
+    # Sin --proxy-headers: la dirección del cliente se obtiene con
+    # TRUSTED_PROXY_HOPS, que no confía en lo que escribe el cliente.
+    # --no-server-header: no anunciar el servidor.
+    startCommand: uvicorn src.api.main:app --host 0.0.0.0 --port $PORT --no-proxy-headers --no-server-header
     healthCheckPath: /health
-    # Sin esto, Render reinicia el servicio cada vez que la peticion tarda
-    # mas de 100s. El limite esta en 30s y las consultas de la API no llegan
-    # a eso, pero el margin deja margen para un arranque en frio.
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: PYTHON_VERSION
-        value: "3.12.4"
+        value: "3.13.6"
+      - key: APP_ENV
+        value: production
+      - key: PUBLIC_BASE_URL
+        sync: false          # p. ej. https://asistente-catedra.onrender.com
+      - key: DATABASE_URL
+        sync: false          # cadena de la base elegida (postgresql://...)
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: LOG_LEVEL
         value: INFO
-      # Importante: SQLite NO sirve para esto. Render monta un sistema de
-      # archivos efimero: cada deploy, cada reinicio y cada cambio de maquina
-      # borra el archivo, y con el curso y las participaciones dentro, eso es
-      # perder todos los datos. Hay que usar el Postgres que Render provee.
-      # Se pega aqui el valor que da el dashboard (Postgres > Internal Database
-      # URL), con el prefijo `postgresql://` cambiado por
-      # `postgresql+psycopg://` para que SQLAlchemy use el driver correcto.
-      - key: DATABASE_URL
-        fromDatabase:
-          name: asistente-catedra-db
-          property: connectionString
-      - fromDatabase:
-          name: asistente-catedra-db
-          property: database
-          as: POSTGRES_DB
-
-databases:
-  - name: asistente-catedra-db
-    databaseName: asistente_catedra
-    plan: free
+      - key: STUDENT_INITIAL_PASSWORD
+        value: username
+      - key: TEACHER_INITIAL_PASSWORD
+        value: random
+      - key: LIVE_RESULTS_EMAILS_ENABLED
+        value: "false"
+      # Verificar en el despliegue (guía, sección «Dirección del cliente»): con
+      # un valor incorrecto todos comparten la dirección del proxy.
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: HASH_CONCURRENCY
+        value: "1"           # con 0,1 CPU conviene un solo hash a la vez

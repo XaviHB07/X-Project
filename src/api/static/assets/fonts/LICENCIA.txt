@@ -1,0 +1,3 @@
+DM Sans (The DM Sans Project Authors) y Fraunces (The Fraunces Project Authors).
+Distribuidas bajo la SIL Open Font License 1.1: https://openfontlicense.org
+Obtenidas de Google Fonts el 15-12-2026, subconjuntos latin y latin-ext.
