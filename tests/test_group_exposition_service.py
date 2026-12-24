@@ -41,6 +41,35 @@ def entries(ids, score=4.0):
 
 
 class TestRegistrarExposicion:
+    def test_group_and_member_scores_follow_course_scale(self):
+        uow_factory, service, course_id, _, ids, _ = setup()
+        with uow_factory() as uow:
+            uow.exposure_time_settings.update(
+                course_id,
+                1,
+                5,
+                0,
+                20,
+            )
+            uow.commit()
+
+        exposition = service.record(
+            course_id,
+            "Grupo 20",
+            18,
+            entries(ids[:2], score=16),
+        )
+        assert exposition.group_score == 18
+        assert [member.score for member in exposition.members] == [16, 16]
+
+        with pytest.raises(InvalidGroupExpositionError):
+            service.record(
+                course_id,
+                "Grupo inválido",
+                21,
+                entries(ids[:2], score=16),
+            )
+
     def test_records_group_score_and_one_score_per_member(self):
         _, service, course_id, _, ids, _ = setup()
         members = [

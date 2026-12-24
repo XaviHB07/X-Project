@@ -173,6 +173,10 @@ _ADDED_COLUMNS = [
     ("wayground_results", "started_at", "VARCHAR(100)"),
     ("wayground_results", "info", "TEXT"),
     ("wayground_results", "accommodations", "TEXT"),
+    ("group_expositions", "event", "VARCHAR(255) NOT NULL DEFAULT 'Formulación preliminar del problema'"),
+    ("group_expositions", "selected_id", "INTEGER"),
+    ("group_exposition_member_scores", "comment", "TEXT"),
+    ("group_exposition_member_scores", "final_score", "FLOAT"),
     # HU-A8 (Sprint 5): apellidos y nombres del docente por separado.
     ("users", "last_names", "VARCHAR(255)"),
     ("users", "first_names", "VARCHAR(255)"),
@@ -188,6 +192,8 @@ _ADDED_COLUMNS = [
     ("student_participations", "difficulty", "INTEGER NOT NULL DEFAULT 3"),
     ("student_participations", "grade_visible", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("student_participations", "voided", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("exposure_time_settings", "min_score", "FLOAT NOT NULL DEFAULT 0"),
+    ("exposure_time_settings", "max_score", "FLOAT NOT NULL DEFAULT 5"),
 ]
 
 
@@ -220,6 +226,107 @@ def _ensure_columns(engine) -> None:
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_dni ON users (dni)"))
     if "academic_cycles" in existing_tables:
         _migrate_cycle_name_uniqueness(engine)
+
+
+def _prepare_exposition_score_migration(engine) -> None:
+    """Permite guardar notas de exposición fuera de la escala fija 0–5.
+
+    En SQLite hay que reconstruir las tablas existentes porque ese motor no
+    permite quitar las restricciones CHECK con ALTER TABLE. PostgreSQL sí
+    puede quitar las restricciones nombradas directamente.
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    dialect = engine.dialect.name
+    if dialect == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE group_expositions "
+                "DROP CONSTRAINT IF EXISTS ck_group_exposition_score_range"
+            ))
+            conn.execute(text(
+                "ALTER TABLE group_exposition_member_scores "
+                "DROP CONSTRAINT IF EXISTS ck_group_exposition_member_score_range"
+            ))
+        return
+    if dialect != "sqlite":
+        return
+
+    # No repetir la reconstrucción en cada arranque: solo las tablas creadas
+    # con las restricciones antiguas necesitan migración.
+    with engine.connect() as conn:
+        exposition_sql = conn.execute(text(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type='table' AND name='group_expositions'"
+        )).scalar_one_or_none()
+        member_sql = conn.execute(text(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type='table' AND name='group_exposition_member_scores'"
+        )).scalar_one_or_none()
+    needs_exposition_migration = bool(
+        exposition_sql and "ck_group_exposition_score_range" in str(exposition_sql)
+    )
+    needs_member_migration = bool(
+        member_sql and "ck_group_exposition_member_score_range" in str(member_sql)
+    )
+    if not needs_exposition_migration and not needs_member_migration:
+        return
+
+    # El nombre temporal evita que create_all confunda las tablas viejas con
+    # las nuevas. Los datos se copian inmediatamente después de crear el nuevo
+    # esquema sin restricciones fijas.
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        if needs_member_migration and "group_exposition_member_scores" in tables:
+            conn.execute(text(
+                "ALTER TABLE group_exposition_member_scores "
+                "RENAME TO group_exposition_member_scores_score_scale_legacy"
+            ))
+        if needs_exposition_migration and "group_expositions" in tables:
+            conn.execute(text(
+                "ALTER TABLE group_expositions "
+                "RENAME TO group_expositions_score_scale_legacy"
+            ))
+
+
+def _finish_exposition_score_migration(engine) -> None:
+    """Copia datos desde las tablas SQLite temporales y elimina los temporales."""
+    from sqlalchemy import inspect, text
+
+    if engine.dialect.name != "sqlite":
+        return
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        if "group_expositions_score_scale_legacy" in tables:
+            conn.execute(text("""
+                INSERT INTO group_expositions (
+                    id, course_id, class_session_id, group_plan_id, plan_name,
+                    group_name, group_score, comment, duration_seconds,
+                    created_at, updated_at
+                )
+                SELECT
+                    id, course_id, class_session_id, group_plan_id, plan_name,
+                    group_name, group_score, comment, duration_seconds,
+                    created_at, updated_at
+                FROM group_expositions_score_scale_legacy
+            """))
+            conn.execute(text("DROP TABLE group_expositions_score_scale_legacy"))
+        if "group_exposition_member_scores_score_scale_legacy" in tables:
+            conn.execute(text("""
+                INSERT INTO group_exposition_member_scores (
+                    id, exposition_id, student_id, score, present, exposition_order
+                )
+                SELECT
+                    id, exposition_id, student_id, score, present, exposition_order
+                FROM group_exposition_member_scores_score_scale_legacy
+            """))
+            conn.execute(text(
+                "DROP TABLE group_exposition_member_scores_score_scale_legacy"
+            ))
 
 
 def _migrate_cycle_name_uniqueness(engine) -> None:
@@ -497,7 +604,9 @@ def build_app_context(config_path: Path = DEFAULT_CONFIG_PATH, create_tables: bo
         # crea lo que falte: así una base anterior al Sprint 1 sigue
         # funcionando sin perder datos.
         _ensure_columns(session_factory.engine)
+        _prepare_exposition_score_migration(session_factory.engine)
         Base.metadata.create_all(session_factory.engine)
+        _finish_exposition_score_migration(session_factory.engine)
         _migrate_review_request_targets(session_factory.engine)
         _migrate_mvp1_institutional_schema(session_factory)
         with session_factory() as session:

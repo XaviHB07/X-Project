@@ -260,6 +260,37 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .group-size-preview { margin: 0; color: var(--forest); font-size: 12px; font-weight: 700; line-height: 1.5; }
 .manual-group-name { max-width: 420px; margin-top: 14px; }
 .manual-group-name .form-label { display: block; margin-bottom: 6px; }
+.teacher-group-name-field { max-width: 420px; }
+.teacher-group-name-field .form-label { display: block; margin-bottom: 6px; }
+.teacher-group-workspace { margin-top: 14px; }
+.teacher-assignment-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr); gap: 14px; }
+.teacher-student-panel, .teacher-current-group, .teacher-assigned-panel, .teacher-modify-groups { padding: 14px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.teacher-current-group { border-color: #aabfb1; background: #f7faf7; }
+.teacher-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.teacher-panel-heading h4 { margin: 0; color: var(--forest); font-size: 13px; }
+.teacher-panel-heading span { color: var(--muted); font-size: 10px; }
+.teacher-panel-heading .field { flex: 1; height: 34px; font-weight: 700; }
+.teacher-student-list { display: grid; max-height: 360px; gap: 7px; overflow-y: auto; }
+.teacher-student-row { display: flex; width: 100%; min-height: 48px; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid #edf0ed; border-radius: 5px; background: #fbfcfa; color: var(--ink); text-align: left; cursor: pointer; }
+.teacher-student-row strong, .teacher-student-row small { display: block; }
+.teacher-student-row strong { font-size: 11px; }
+.teacher-student-row small { margin-top: 2px; color: var(--muted); font-size: 9px; }
+.teacher-student-row.is-selected { color: var(--danger); }
+.teacher-student-row .field { width: 120px; height: 32px; }
+.teacher-assigned-panel { grid-column: 1 / -1; margin-top: 14px; }
+.teacher-assigned-grid, .teacher-modify-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.teacher-assigned-card { display: grid; align-content: start; gap: 7px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: #fbfcfa; }
+.teacher-assigned-card h5 { margin: 0 0 4px; color: var(--forest); font-size: 12px; }
+.teacher-assigned-card strong, .teacher-assigned-card small { display: block; }
+.teacher-assigned-card strong { font-size: 10px; }
+.teacher-assigned-card small { color: var(--muted); font-size: 9px; }
+.teacher-assigned-card .field { height: 34px; margin-bottom: 6px; }
+.teacher-modify-member { display: grid; grid-template-columns: minmax(0, 1fr) 120px; align-items: center; gap: 8px; }
+.teacher-complete-heading { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; }
+.teacher-complete-heading h4 { margin: 0 0 3px; color: var(--forest); }
+.teacher-complete-heading .form-note { margin: 0; }
+.teacher-group-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.teacher-group-actions .button-run { width: auto; margin-top: 0; }
 .group-plan-name-field { max-width: 420px; margin-top: 14px; }
 .group-plan-name-field .form-label { display: block; margin-bottom: 6px; }
 .group-saved-toolbar { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
@@ -288,6 +319,17 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .group-member-name small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; }
 .group-member-row .field { height: 32px; padding: 0 7px; font-size: 10px; }
 .group-empty { margin: 0; padding: 8px 0; color: var(--muted); font-size: 11px; }
+.selected-exposures-panel { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: #fbfcfa; }
+.selected-exposures-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.selected-exposures-heading h3 { margin: 0; color: var(--forest); font-size: 12px; }
+.selected-exposures-heading span { color: var(--muted); font-size: 10px; }
+.selected-exposition-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid #edf0ed; }
+.selected-exposition-row strong, .selected-exposition-row small { display: block; }
+.selected-exposition-row strong { font-size: 11px; }
+.selected-exposition-row small { color: var(--muted); font-size: 9px; }
+.expo-selection-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.expo-grade-comment textarea { min-width: 180px; height: 54px; }
+.expo-final-score-table-wrap { margin-top: 12px; }
 .group-save-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .group-save-row .form-note { margin: 0; }
 .group-save-row .button-run { width: auto; max-width: 100%; flex: 0 0 auto; margin-top: 0; }
@@ -304,7 +346,7 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .panel-heading h2 { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--forest); font-family: Fraunces, Georgia, serif; font-size: 23px; font-weight: 500; }
 .exposure-settings-panel { margin-bottom: 17px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
 .exposure-settings-panel .panel-heading { margin-bottom: 4px; }
-.exposure-settings-form { display: grid; grid-template-columns: minmax(150px, 190px) minmax(150px, 190px) auto; align-items: end; gap: 14px; }
+.exposure-settings-form { display: grid; grid-template-columns: repeat(4, minmax(120px, 170px)) auto; align-items: end; gap: 14px; }
 .exposure-settings-form .form-field { margin-top: 12px; }
 .exposure-settings-form .button { min-height: 40px; margin-bottom: 0; }
 .exposure-settings-status { grid-column: 1 / -1; margin: 0; }
@@ -497,6 +539,9 @@ h1 { margin-bottom: 6px; color: var(--forest); font-family: Fraunces, Georgia, s
 .grade-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 20px 0 14px; padding: 15px; border: 1px solid var(--line); border-radius: 6px; background: #f7fbff; }
 .grade-filters .form-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; }
 .grade-analysis-note { min-height: 18px; margin: 12px 0; color: var(--muted); font-size: 12px; }
+.grade-subsection-tabs { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+.grade-subsection-tab { min-height: 36px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--white); color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; }
+.grade-subsection-tab.active { border-color: var(--teal); background: #edf7f1; color: var(--forest); }
 .grade-matrix-scroll { max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 5px; -webkit-overflow-scrolling: touch; }
 .grade-matrix { min-width: 2310px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .grade-matrix th, .grade-matrix td { width: 70px; padding: 10px 6px; border-right: 1px solid rgb(255 255 255 / 70%); border-bottom: 1px solid rgb(255 255 255 / 70%); text-align: center; font-size: 11px; }

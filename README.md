@@ -303,17 +303,18 @@ recuerdan en el navegador; los datos del sistema quedan en la base PostgreSQL
 configurada.
 La pestaña **Trabajo en grupos**, junto a asistencia e historial de
 participación, permite generar propuestas aleatorias indicando el máximo de
-estudiantes por grupo, como un flujo separado de la configuración manual.
-Primero se elige un método y solo se muestra su configuración. Las propuestas
-se guardan por curso y se muestran en modo de solo lectura; las acciones
-separadas permiten editar o eliminar. La edición permite renombrar grupos,
-mover estudiantes y agregar grupos. Los estudiantes matriculados después de
-guardar aparecen en un carril **Alumnos sin grupo** hasta que se asignen. Para
-una distribución manual se elige la
-cantidad de grupos; la pantalla muestra en vivo el reparto equilibrado y luego
-permite reorganizar estudiantes arrastrándolos o mediante selectores, sin
-limitar cuántos estudiantes se asignan a cada grupo. Antes de crear, guardar
-cambios o eliminar una propuesta o grupo, el sistema solicita confirmación.
+estudiantes por grupo o usar **Asignación por docente**. En la asignación por
+docente los estudiantes activos aparecen ordenados alfabéticamente en el panel
+**Estudiantes sin grupo**. El docente mueve o selecciona estudiantes para el
+grupo actual, puede renombrarlo y presionar **Registrar grupo** antes de pasar
+al siguiente. Los estudiantes ya registrados aparecen en **Estudiantes con
+grupo** con el nombre de su grupo. Al completar todos, se muestran **Confirmar
+grupos** y **Modificar grupos** para revisar, mover o quitar estudiantes antes
+de guardar. Las propuestas confirmadas se guardan por curso y se muestran en
+modo de solo lectura; las acciones separadas permiten editar o eliminar.
+El estudiante matriculado después de guardar aparece en el carril **Estudiantes
+sin grupo** hasta que se asigna. Antes de eliminar una propuesta o grupo, el
+sistema solicita confirmación.
 Los estudiantes pueden permanecer sin grupo; el servidor valida que cada
 asignación pertenezca al curso y no se repita. El tamaño máximo solo se usa
 para la generación aleatoria. Docentes solo acceden a grupos de sus cursos
@@ -738,12 +739,15 @@ PostgreSQL) y `render.yaml`. La guía completa está en [`DOCS/`](DOCS/00_LEER_P
 
 ---
 
-## 6\. Configuración del tiempo de exposición
+## 6\. Configuración del tiempo y escala de exposición
 
 En **Sesiones y asistencia**, la vista Docente muestra el panel **Tiempo de
 exposición** para el curso activo. Permite guardar un tiempo mínimo y máximo,
-expresados en minutos, entre 1 y 240. El mínimo no puede superar al máximo.
-Los valores iniciales son 1 y 5 minutos.
+expresados en minutos, entre 1 y 240, y una escala de nota mínima y máxima.
+Los límites de tiempo deben cumplir mínimo <= máximo. La escala permite usar
+valores como 0–5, 0–10 o 0–20 y valida las notas individuales y grupales antes
+de guardarlas. Los valores iniciales son 1 y 5 minutos, con nota mínima 0 y
+máxima 5.
 
 La configuración se consulta y actualiza mediante:
 

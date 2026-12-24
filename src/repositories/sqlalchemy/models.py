@@ -333,6 +333,8 @@ class ExposureTimeSettingsORM(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), primary_key=True)
     min_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     max_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    min_score: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    max_score: Mapped[float] = mapped_column(Float, nullable=False, default=5)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     course: Mapped["CourseORM"] = relationship()
@@ -632,9 +634,6 @@ class GroupExpositionORM(Base):
     __tablename__ = "group_expositions"
     __table_args__ = (
         CheckConstraint(
-            "group_score >= 0 AND group_score <= 5", name="ck_group_exposition_score_range"
-        ),
-        CheckConstraint(
             "duration_seconds IS NULL OR duration_seconds >= 0",
             name="ck_group_exposition_duration",
         ),
@@ -654,6 +653,17 @@ class GroupExpositionORM(Base):
     group_score: Mapped[float] = mapped_column(Float, nullable=False)
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     duration_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    event: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="Formulación preliminar del problema",
+        server_default="Formulación preliminar del problema",
+    )
+    selected_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("selected_group_expositions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
@@ -679,10 +689,6 @@ class GroupExpositionMemberScoreORM(Base):
         UniqueConstraint(
             "exposition_id", "student_id", name="uq_group_exposition_member"
         ),
-        CheckConstraint(
-            "score IS NULL OR (score >= 0 AND score <= 5)",
-            name="ck_group_exposition_member_score_range",
-        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -694,12 +700,34 @@ class GroupExpositionMemberScoreORM(Base):
     )
     score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     present: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    final_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     # Lugar en el orden de exposición (1 = primero). La columna no se llama
     # `position` porque esa es una palabra clave de SQL.
     position: Mapped[Optional[int]] = mapped_column("exposition_order", Integer, nullable=True)
 
     exposition: Mapped["GroupExpositionORM"] = relationship(back_populates="member_scores")
     student: Mapped["StudentORM"] = relationship()
+
+
+class SelectedGroupExpositionORM(Base):
+    __tablename__ = "selected_group_expositions"
+    __table_args__ = (
+        Index("ix_selected_group_expositions_course_selected", "course_id", "selected_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False, index=True)
+    group_plan_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("course_group_plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    group_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    member_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+    class_session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("class_sessions.id"), nullable=True,
+    )
+    selected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 # --------------------------------------------------------------------------

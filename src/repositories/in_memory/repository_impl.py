@@ -42,6 +42,7 @@ from src.domain.entities import (
     StudentParticipation,
     StudentReviewRequest,
     SyllabusEntry,
+    SelectedGroupExposition,
 )
 from src.domain.value_objects import (
     Candidate,
@@ -133,6 +134,7 @@ class InMemoryDatabase:
         self.review_requests: Dict[int, StudentReviewRequest] = {}
         self.group_plans: Dict[int, CourseGroupPlan] = {}
         self.group_expositions: Dict[int, GroupExposition] = {}
+        self.selected_group_expositions: Dict[int, SelectedGroupExposition] = {}
 
         self._counters: Dict[str, int] = {}
         self._meta_lock = threading.Lock()  # protege solo la asignación de ids
@@ -252,18 +254,27 @@ class InMemoryExposureTimeSettingsRepository(ExposureTimeSettingsRepository):
                 course_id=course_id,
                 min_minutes=1,
                 max_minutes=5,
+                min_score=0,
+                max_score=5,
                 updated_at=_utcnow(),
             )
             self._db.exposure_time_settings[course_id] = settings
         return settings
 
     def update(
-        self, course_id: int, min_minutes: int, max_minutes: int
+        self,
+        course_id: int,
+        min_minutes: int,
+        max_minutes: int,
+        min_score: float,
+        max_score: float,
     ) -> ExposureTimeSettings:
         settings = ExposureTimeSettings(
             course_id=course_id,
             min_minutes=min_minutes,
             max_minutes=max_minutes,
+            min_score=min_score,
+            max_score=max_score,
             updated_at=_utcnow(),
         )
         self._db.exposure_time_settings[course_id] = settings
@@ -1320,6 +1331,34 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
     def __init__(self, db: InMemoryDatabase):
         self._db = db
 
+    def register_selected(
+        self,
+        course_id: int,
+        group_name: str,
+        member_ids: List[int],
+        group_plan_id: Optional[int] = None,
+        class_session_id: Optional[int] = None,
+    ) -> SelectedGroupExposition:
+        selected = SelectedGroupExposition(
+            id=self._db.next_id("selected_group_expositions"),
+            course_id=course_id,
+            group_name=group_name,
+            member_ids=list(member_ids),
+            selected_at=_utcnow(),
+            group_plan_id=group_plan_id,
+            class_session_id=class_session_id,
+        )
+        self._db.selected_group_expositions[selected.id] = selected
+        return selected
+
+    def list_selected(self, course_id: int) -> List[SelectedGroupExposition]:
+        selected = [
+            item for item in self._db.selected_group_expositions.values()
+            if item.course_id == course_id
+        ]
+        selected.sort(key=lambda item: (item.selected_at, item.id), reverse=True)
+        return selected
+
     def _member_scores(
         self, members: List[GroupExpositionMemberEntry]
     ) -> List[GroupExpositionMemberScore]:
@@ -1334,6 +1373,8 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
                     present=entry.present,
                     score=entry.score,
                     position=entry.position,
+                    comment=entry.comment,
+                    final_score=entry.final_score,
                 )
             )
         # Mismo orden que la versión SQL: con posición primero, luego el resto.
@@ -1353,6 +1394,8 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
         plan_name: Optional[str] = None,
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
+        selected_id: Optional[int] = None,
     ) -> GroupExposition:
         now = _utcnow()
         exposition = GroupExposition(
@@ -1368,6 +1411,8 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
             plan_name=plan_name,
             comment=comment,
             duration_seconds=duration_seconds,
+            event=event,
+            selected_id=selected_id,
         )
         self._db.group_expositions[exposition.id] = exposition
         return exposition
@@ -1382,6 +1427,7 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
         members: List[GroupExpositionMemberEntry],
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
     ) -> Optional[GroupExposition]:
         exposition = self._db.group_expositions.get(exposition_id)
         if exposition is None:
@@ -1392,6 +1438,7 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
             members=self._member_scores(members),
             comment=comment,
             duration_seconds=duration_seconds,
+            event=event,
             updated_at=_utcnow(),
         )
         self._db.group_expositions[exposition_id] = updated

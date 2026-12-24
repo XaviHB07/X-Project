@@ -1130,6 +1130,204 @@ class QuickActivityService:
             ] if phase == "finished" else [],
         }
 
+    def weekly_caceria_matrix(self, course_id: int, cycle_id: int) -> dict:
+        """Matriz docente de cacerías en vivo y Wayground por semana."""
+        with self._session_factory() as session:
+            course = session.get(CourseORM, course_id)
+            cycle = session.get(AcademicCycleORM, cycle_id) if cycle_id else None
+            if course is None or course.cycle_id != cycle_id:
+                raise QuickActivityNotFoundError(
+                    "El curso no pertenece al ciclo académico indicado."
+                )
+            if cycle is None or cycle.starts_on is None:
+                raise QuickActivityNotFoundError(
+                    "Configura la fecha de inicio del ciclo antes de consultar el análisis."
+                )
+
+            roster = session.execute(
+                select(StudentORM).where(
+                    StudentORM.course_id == course_id,
+                    StudentORM.active.is_(True),
+                ).order_by(StudentORM.display_name, StudentORM.external_ref)
+            ).scalars().all()
+            live_activities = session.execute(
+                select(QuickActivityORM)
+                .where(
+                    QuickActivityORM.course_id == course_id,
+                    QuickActivityORM.mode == MODE_LIVE,
+                    QuickActivityORM.status == "closed",
+                    QuickActivityORM.live_phase == "finished",
+                )
+                .options(selectinload(QuickActivityORM.questions))
+            ).scalars().all()
+            wayground_activities = session.execute(
+                select(WaygroundActivityORM)
+                .where(
+                    WaygroundActivityORM.course_id == course_id,
+                    WaygroundActivityORM.imported_at.is_not(None),
+                )
+                .options(
+                    selectinload(WaygroundActivityORM.results)
+                    .selectinload(WaygroundResultORM.student)
+                )
+            ).scalars().all()
+
+            weeks = [
+                {
+                    "number": week,
+                    "label": f"Semana {week}",
+                    "start_on": cycle.starts_on + timedelta(days=(week - 1) * 7),
+                    "end_on": cycle.starts_on + timedelta(days=week * 7 - 1),
+                }
+                for week in range(1, RANKING_WEEK_COUNT + 1)
+            ]
+            activity_details: dict[tuple[int, int], list[dict]] = {
+                (student.id, week["number"]): []
+                for student in roster
+                for week in weeks
+            }
+
+            for activity in live_activities:
+                activity_date = _utc(activity.closed_at).astimezone(RANKING_TIMEZONE).date()
+                week = (activity_date - cycle.starts_on).days // 7 + 1
+                if not 1 <= week <= RANKING_WEEK_COUNT:
+                    continue
+                responses = session.execute(
+                    select(QuickActivityResponseORM)
+                    .where(QuickActivityResponseORM.activity_id == activity.id)
+                    .options(selectinload(QuickActivityResponseORM.answers))
+                    .order_by(QuickActivityResponseORM.attempt)
+                ).scalars().all()
+                latest = {}
+                for response in responses:
+                    latest[response.student_id] = response
+                ranking = []
+                for student in roster:
+                    response = latest.get(student.id)
+                    answers = response.answers if response else []
+                    points = sum(answer.points or 0 for answer in answers)
+                    correct = sum(1 for answer in answers if answer.is_correct)
+                    incorrect = sum(1 for answer in answers if answer.is_correct is False)
+                    response_ms = sum(
+                        answer.response_ms or 0
+                        for answer in answers
+                        if answer.is_correct
+                    )
+                    ranking.append({
+                        "student_id": student.id,
+                        "points": points,
+                        "correct": correct,
+                        "incorrect": incorrect,
+                        "response_ms": response_ms,
+                    })
+                ranking.sort(key=lambda row: (
+                    -row["points"],
+                    row["response_ms"],
+                    self._random_tie_key(
+                        activity.join_code or str(activity.id),
+                        row["student_id"],
+                    ),
+                ))
+                ranks = {
+                    row["student_id"]: index
+                    for index, row in enumerate(ranking, start=1)
+                }
+                for row in ranking:
+                    activity_details[(row["student_id"], week)].append({
+                        "source": "live",
+                        "title": activity.title,
+                        "points": row["points"],
+                        "rank": ranks[row["student_id"]],
+                        "correct": row["correct"],
+                        "incorrect": row["incorrect"],
+                        "question_count": len(activity.questions),
+                        "activity_date": activity_date.isoformat(),
+                    })
+
+            for activity in wayground_activities:
+                week = (activity.activity_date - cycle.starts_on).days // 7 + 1
+                if not 1 <= week <= RANKING_WEEK_COUNT:
+                    continue
+                ranking = [
+                    {
+                        "student_id": student.id,
+                        "points": next(
+                            (result.points for result in activity.results
+                             if result.student_id == student.id),
+                            0,
+                        ),
+                        "correct": next(
+                            (int(result.correct or 0) for result in activity.results
+                             if result.student_id == student.id),
+                            0,
+                        ),
+                        "incorrect": next(
+                            (int(result.incorrect or 0) for result in activity.results
+                             if result.student_id == student.id),
+                            0,
+                        ),
+                    }
+                    for student in roster
+                ]
+                ranking.sort(key=lambda row: (
+                    -row["points"],
+                    self._random_tie_key(
+                        f"wayground:{activity.id}",
+                        row["student_id"],
+                    ),
+                ))
+                ranks = {
+                    row["student_id"]: index
+                    for index, row in enumerate(ranking, start=1)
+                }
+                for row in ranking:
+                    activity_details[(row["student_id"], week)].append({
+                        "source": "wayground",
+                        "title": activity.title,
+                        "points": row["points"],
+                        "rank": ranks[row["student_id"]],
+                        "correct": row["correct"],
+                        "incorrect": row["incorrect"],
+                        "question_count": sum(
+                            int(value or 0)
+                            for value in (
+                                next(
+                                    (result.correct for result in activity.results
+                                     if result.student_id == row["student_id"]),
+                                    "0",
+                                ),
+                                next(
+                                    (result.incorrect for result in activity.results
+                                     if result.student_id == row["student_id"]),
+                                    "0",
+                                ),
+                                next(
+                                    (result.unattempted for result in activity.results
+                                     if result.student_id == row["student_id"]),
+                                    "0",
+                                ),
+                            )
+                        ),
+                        "activity_date": activity.activity_date.isoformat(),
+                    })
+
+            students = []
+            for student in roster:
+                scores = []
+                for week in weeks:
+                    details = activity_details[(student.id, week["number"])]
+                    scores.append({
+                        "points": sum(detail["points"] for detail in details),
+                        "details": details,
+                    })
+                students.append({
+                    "student_id": student.id,
+                    "external_ref": student.external_ref,
+                    "display_name": student.display_name,
+                    "scores": scores,
+                })
+            return {"course_id": course_id, "cycle_id": cycle_id, "weeks": weeks, "students": students}
+
     def cumulative_live_ranking(
         self, course_id: int, student_user_id: Optional[int] = None
     ) -> dict:

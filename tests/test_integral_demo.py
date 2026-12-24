@@ -669,7 +669,7 @@ class Test08GruposYExposiciones:
         r = teacher.post(f"/courses/{STATE['course_id']}/group-expositions", json={
             "group_name": "Grupo X", "group_score": 8,
             "members": [{"student_id": STATE["students"]["U004"], "present": False}]})
-        assert r.status_code == 422
+        assert r.status_code == 400
 
     def test_08_9_listar_y_editar_exposicion(self, teacher):
         need("expo_id")

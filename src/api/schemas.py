@@ -96,11 +96,15 @@ class CourseMaterialResponse(BaseModel):
 class ExposureTimeSettingsRequest(BaseModel):
     min_minutes: int = Field(..., ge=1, le=240)
     max_minutes: int = Field(..., ge=1, le=240)
+    min_score: float = Field(0, ge=0, le=1000)
+    max_score: float = Field(5, ge=-1000, le=1000)
 
     @model_validator(mode="after")
     def validate_range(self) -> "ExposureTimeSettingsRequest":
         if self.min_minutes > self.max_minutes:
             raise ValueError("El tiempo mínimo no puede superar al tiempo máximo.")
+        if self.min_score >= self.max_score:
+            raise ValueError("La nota mínima debe ser menor que la nota máxima.")
         return self
 
 
@@ -108,6 +112,8 @@ class ExposureTimeSettingsResponse(BaseModel):
     course_id: int
     min_minutes: int
     max_minutes: int
+    min_score: float
+    max_score: float
     updated_at: datetime
 
 
@@ -900,26 +906,31 @@ class WeeklyGradesResponse(BaseModel):
 class GroupExpositionMemberRequest(BaseModel):
     student_id: int = Field(..., gt=0)
     present: bool
-    # Vacío solo para integrantes ausentes (lo valida el servicio).
-    score: Optional[float] = Field(None, ge=0, le=5)
+    # Vacío solo para integrantes ausentes (lo valida el servicio según la escala del curso).
+    score: Optional[float] = None
     position: Optional[int] = Field(None, ge=1, le=1000)
+    comment: Optional[str] = Field(None, max_length=1000)
+    final_score: Optional[float] = None
 
 
 class GroupExpositionCreateRequest(BaseModel):
     group_name: str = Field(..., min_length=1, max_length=255)
-    group_score: float = Field(..., ge=0, le=5)
+    group_score: float
     members: List[GroupExpositionMemberRequest] = Field(..., min_length=1, max_length=1000)
     group_plan_id: Optional[int] = Field(None, gt=0)
     class_session_id: Optional[int] = Field(None, gt=0)
     comment: Optional[str] = Field(None, max_length=1000)
     duration_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    event: str = "Formulación preliminar del problema"
+    selected_id: Optional[int] = Field(None, gt=0)
 
 
 class GroupExpositionUpdateRequest(BaseModel):
-    group_score: float = Field(..., ge=0, le=5)
+    group_score: float
     members: List[GroupExpositionMemberRequest] = Field(..., min_length=1, max_length=1000)
     comment: Optional[str] = Field(None, max_length=1000)
     duration_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    event: str = "Formulación preliminar del problema"
 
 
 class GroupExpositionMemberResponse(BaseModel):
@@ -929,6 +940,8 @@ class GroupExpositionMemberResponse(BaseModel):
     present: bool
     score: Optional[float] = None
     position: Optional[int] = None
+    comment: Optional[str] = None
+    final_score: Optional[float] = None
 
 
 class GroupExpositionResponse(BaseModel):
@@ -944,6 +957,25 @@ class GroupExpositionResponse(BaseModel):
     plan_name: Optional[str] = None
     comment: Optional[str] = None
     duration_seconds: Optional[int] = None
+    event: str
+    selected_id: Optional[int] = None
+
+
+class SelectedGroupExpositionRegisterRequest(BaseModel):
+    group_name: str = Field(..., min_length=1, max_length=255)
+    member_ids: List[int] = Field(..., min_length=1, max_length=1000)
+    group_plan_id: Optional[int] = Field(None, gt=0)
+    class_session_id: Optional[int] = Field(None, gt=0)
+
+
+class SelectedGroupExpositionResponse(BaseModel):
+    id: int
+    course_id: int
+    group_name: str
+    member_ids: List[int]
+    selected_at: datetime
+    group_plan_id: Optional[int] = None
+    class_session_id: Optional[int] = None
 
 
 class WeeklyParticipationDetailResponse(BaseModel):
@@ -977,6 +1009,9 @@ class WeeklyGroupExpositionDetailResponse(BaseModel):
     recorded_at: datetime
     present: bool
     individual_score: Optional[float] = None
+    individual_comment: Optional[str] = None
+    final_score: Optional[float] = None
+    event: str = "Formulación preliminar del problema"
 
 
 class WeeklyGroupExpositionDetailsResponse(BaseModel):

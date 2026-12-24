@@ -41,6 +41,7 @@ from src.domain.entities import (
     StudentParticipation,
     StudentReviewRequest,
     SyllabusEntry,
+    SelectedGroupExposition,
 )
 from src.domain.value_objects import (
     Candidate,
@@ -139,7 +140,12 @@ class ExposureTimeSettingsRepository(ABC):
 
     @abstractmethod
     def update(
-        self, course_id: int, min_minutes: int, max_minutes: int
+        self,
+        course_id: int,
+        min_minutes: int,
+        max_minutes: int,
+        min_score: float,
+        max_score: float,
     ) -> ExposureTimeSettings: ...
 
 
@@ -689,6 +695,19 @@ class GroupExpositionRepository(ABC):
     """Notas de exposiciones grupales (nota grupal + nota por integrante)."""
 
     @abstractmethod
+    def register_selected(
+        self,
+        course_id: int,
+        group_name: str,
+        member_ids: List[int],
+        group_plan_id: Optional[int] = None,
+        class_session_id: Optional[int] = None,
+    ) -> SelectedGroupExposition: ...
+
+    @abstractmethod
+    def list_selected(self, course_id: int) -> List[SelectedGroupExposition]: ...
+
+    @abstractmethod
     def create(
         self,
         course_id: int,
@@ -700,6 +719,8 @@ class GroupExpositionRepository(ABC):
         plan_name: Optional[str] = None,
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
+        selected_id: Optional[int] = None,
     ) -> GroupExposition: ...
 
     @abstractmethod
@@ -713,6 +734,7 @@ class GroupExpositionRepository(ABC):
         members: List[GroupExpositionMemberEntry],
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
     ) -> Optional[GroupExposition]:
         """Reemplaza la nota grupal y las notas individuales. Devuelve
         `None` si la exposición no existe."""

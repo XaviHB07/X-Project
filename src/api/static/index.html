@@ -324,7 +324,15 @@
                 <label class="form-label" for="exposure-minutes-max">Tiempo máximo (minutos)</label>
                 <input class="field" id="exposure-minutes-max" type="number" min="1" max="240" required />
               </div>
-              <button class="button button-add" id="save-exposure-settings" type="submit">Confirmar tiempos</button>
+              <div class="form-field">
+                <label class="form-label" for="exposure-score-min">Nota mínima</label>
+                <input class="field" id="exposure-score-min" type="number" step="0.01" min="0" max="1000" required />
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="exposure-score-max">Nota máxima</label>
+                <input class="field" id="exposure-score-max" type="number" step="0.01" min="-1000" max="1000" required />
+              </div>
+              <button class="button button-add" id="save-exposure-settings" type="submit">Confirmar configuración</button>
               <p class="form-note exposure-settings-status" id="exposure-settings-status" aria-live="polite"></p>
             </form>
           </section>
@@ -430,6 +438,13 @@
                       <span>Sortear el orden de exposición de los integrantes</span>
                     </label>
                     <p class="form-note expo-settings-note" id="expo-settings-note">El cronómetro usará los tiempos configurados para este curso.</p>
+                    <section class="selected-exposures-panel" id="selected-exposures-panel" hidden>
+                      <div class="selected-exposures-heading">
+                        <h3>Iniciar exposiciones</h3>
+                        <span id="selected-exposures-count">0</span>
+                      </div>
+                      <div id="selected-exposures-list"></div>
+                    </section>
                   </div>
 
                   <fieldset class="visual-choice">
@@ -553,7 +568,7 @@
               <select class="field" id="group-method-select">
                 <option value="">Selecciona un método</option>
                 <option value="random">Generar aleatoriamente</option>
-                <option value="manual">Configurar manualmente</option>
+                <option value="teacher">Asignación por docente</option>
               </select>
             </div>
             <form class="group-mode-panel" id="group-generation-form" hidden>
@@ -576,26 +591,19 @@
                 <button class="button button-add" id="generate-groups-button" type="submit">Generar aleatoriamente</button>
               </div>
             </form>
-            <div class="group-mode-panel manual-group-setup" id="manual-group-setup" hidden>
+            <div class="group-mode-panel teacher-group-setup" id="teacher-group-setup" hidden>
               <div class="group-mode-heading">
                 <div>
-                  <h3>Configuración manual</h3>
-                  <p class="form-note">Elige la cantidad de grupos; se propondrá un reparto equilibrado que podrás reorganizar después.</p>
+                  <h3>Asignación por docente</h3>
+                  <p class="form-note">Organiza a los estudiantes grupo por grupo y confirma la distribución al finalizar.</p>
                 </div>
                 <button class="text-button" type="button" data-back-to-group-methods>Cambiar método</button>
               </div>
-              <div class="manual-group-controls">
-                <div class="form-field">
-                  <label class="form-label" for="manual-group-count">Cantidad de grupos</label>
-                  <input class="field" id="manual-group-count" type="number" min="1" max="100" value="5" />
-                </div>
-                <p class="group-size-preview" id="manual-group-size-preview" aria-live="polite"></p>
-                <button class="button button-run" id="prepare-manual-groups-button" type="button">Aceptar y organizar estudiantes</button>
+              <div class="teacher-group-name-field">
+                <label class="form-label" for="teacher-group-plan-name">Nombre de la propuesta</label>
+                <input class="field" id="teacher-group-plan-name" type="text" maxlength="255" value="Asignación por docente" />
               </div>
-              <div class="form-field manual-group-name">
-                <label class="form-label" for="manual-group-plan-name">Nombre de la propuesta <span class="optional">OPCIONAL</span></label>
-                <input class="field" id="manual-group-plan-name" type="text" maxlength="255" placeholder="Ej. Proyecto de ciencias" />
-              </div>
+              <div id="teacher-group-workspace" class="teacher-group-workspace"></div>
             </div>
             <div class="group-saved-toolbar">
               <label class="form-label" for="group-plan-select">Propuestas guardadas</label>
@@ -756,6 +764,11 @@
             </div>
           </div>
           <p class="grade-analysis-note" id="grade-analysis-note" aria-live="polite">Selecciona un ciclo y un curso para mostrar el análisis.</p>
+          <div class="grade-subsection-tabs" role="tablist" aria-label="Subsecciones de análisis">
+            <button class="grade-subsection-tab active" type="button" data-grade-subsection="individual" role="tab">Notas Individuales</button>
+            <button class="grade-subsection-tab" type="button" data-grade-subsection="group" role="tab">Notas grupales</button>
+            <button class="grade-subsection-tab" type="button" data-grade-subsection="caceria" role="tab">Puntaje de Cacería en Vivo</button>
+          </div>
           <div class="grade-matrix-scroll" id="grade-matrix-scroll" hidden>
             <table class="grade-matrix">
               <thead id="grade-matrix-head"></thead>
@@ -1162,6 +1175,10 @@
                 <button class="text-button" id="expo-reshuffle" type="button" hidden>Volver a sortear</button>
               </div>
               <ol class="expo-order" id="expo-order"></ol>
+              <div class="expo-selection-actions" id="expo-selection-actions" hidden>
+                <button class="button button-add" id="expo-register-selected" type="button">Registrar grupo seleccionado</button>
+                <button class="button button-quiet" id="expo-reject-selected" type="button">Salir</button>
+              </div>
             </div>
             <div class="expo-timer" id="expo-timer">
               <svg class="hourglass" id="hourglass" viewBox="0 0 120 180" role="img" aria-label="Reloj de arena de la exposición">
@@ -1201,9 +1218,9 @@
                 <label class="expo-grades-reveal" for="expo-grades-reveal"><input id="expo-grades-reveal" type="checkbox" /> Mostrar notas</label>
               </div>
               <div class="expo-group-grade">
-                <label class="form-label" for="expo-group-score">Nota grupal (0 al 5)</label>
+                <label class="form-label" for="expo-group-score" id="expo-group-score-label">Nota grupal</label>
                 <input id="expo-group-score" class="field participation-score" type="password" inputmode="decimal"
-                  autocomplete="new-password" maxlength="6" data-expo-score aria-label="Nota grupal de 0 a 5" />
+                  autocomplete="new-password" maxlength="6" data-expo-score aria-label="Nota grupal" />
               </div>
               <div class="expo-grades-table-wrap">
                 <table class="expo-grades-table">
@@ -1213,6 +1230,7 @@
                       <th scope="col">Integrante</th>
                       <th scope="col" class="expo-grade-present">Presente</th>
                       <th scope="col" class="expo-grade-score">Nota individual</th>
+                      <th scope="col" class="expo-grade-comment">Comentario individual</th>
                     </tr>
                   </thead>
                   <tbody id="expo-member-grades"></tbody>
@@ -1220,11 +1238,30 @@
               </div>
               <button class="text-button expo-copy-score" id="expo-copy-group-score" type="button">Usar la nota grupal para los presentes</button>
               <div class="stage-pick-field">
-                <label class="form-label" for="expo-grades-comment">Comentario <span class="optional">OPCIONAL</span></label>
-                <textarea id="expo-grades-comment" class="field stage-comment" rows="2" maxlength="1000" placeholder="Anotaciones sobre la exposición"></textarea>
+                <label class="form-label" for="expo-event">Evento</label>
+                <select id="expo-event" class="field" required>
+                  <option value="">Selecciona un evento</option>
+                  <option>Formulación preliminar del problema</option>
+                  <option>Empatizar</option>
+                  <option>Definir el problema e idear soluciones</option>
+                  <option>Primer versión del prototipo</option>
+                  <option>Segunda versión del prototipo</option>
+                  <option>Tercera versión del prototipo</option>
+                  <option>ExpoLibro</option>
+                </select>
+              </div>
+              <div class="stage-pick-field">
+                <label class="form-label" for="expo-grades-comment">Comentario grupal <span class="optional">OPCIONAL</span></label>
+                <textarea id="expo-grades-comment" class="field stage-comment" rows="2" maxlength="1000" placeholder="Anotaciones generales del grupo"></textarea>
+              </div>
+              <div class="expo-final-score-table-wrap">
+                <table class="expo-grades-table">
+                  <thead><tr><th>Estudiante</th><th>Nota final</th></tr></thead>
+                  <tbody id="expo-final-score-table"></tbody>
+                </table>
               </div>
               <div class="expo-grades-actions">
-                <button class="button button-add" id="expo-grades-save" type="submit">Guardar notas</button>
+                <button class="button button-add" id="expo-grades-save" type="submit">Registrar notas</button>
                 <p class="expo-grades-status" id="expo-grades-status" role="status" aria-live="polite"></p>
               </div>
             </form>

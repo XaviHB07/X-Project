@@ -69,6 +69,8 @@ class ExposureTimeSettings:
     course_id: int
     min_minutes: int
     max_minutes: int
+    min_score: float
+    max_score: float
     updated_at: datetime
 
 
@@ -338,6 +340,8 @@ class GroupExpositionMemberEntry:
     present: bool
     score: Optional[float] = None
     position: Optional[int] = None
+    comment: Optional[str] = None
+    final_score: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -350,6 +354,8 @@ class GroupExpositionMemberScore:
     present: bool
     score: Optional[float] = None
     position: Optional[int] = None
+    comment: Optional[str] = None
+    final_score: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -374,3 +380,16 @@ class GroupExposition:
     plan_name: Optional[str] = None
     comment: Optional[str] = None
     duration_seconds: Optional[int] = None
+    event: str = "Formulación preliminar del problema"
+    selected_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class SelectedGroupExposition:
+    id: int
+    course_id: int
+    group_name: str
+    member_ids: list[int]
+    selected_at: datetime
+    group_plan_id: Optional[int] = None
+    class_session_id: Optional[int] = None

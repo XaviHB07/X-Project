@@ -26,10 +26,14 @@ const state = {
   gradeCycleId: null,
   gradeCourseId: null,
   gradeMatrix: null,
+  caceriaMatrix: null,
+  gradeSubsection: "individual",
   activeGroupPlanId: null,
   groupPlanDraft: null,
   groupPlanEditing: false,
   draftGroups: [],
+  teacherGroupMode: null,
+  teacherCurrentGroup: null,
   groupMaxSize: 4,
   draggedStudentId: null,
   session: null,
@@ -53,6 +57,8 @@ const state = {
   expoTimer: null,
   audioContext: null,
   exposureTimeSettings: null,
+  selectedExpositions: [],
+  pendingSelectedCandidate: null,
   // HU-A5 a HU-A7 / HU-C2: árbol universidad → facultad → especialidad.
   institutions: [],
   // HU-C4: curso que se está editando en "Gestión de cursos".
@@ -144,6 +150,8 @@ const elements = {
   exposureSettingsForm: $("#exposure-settings-form"),
   exposureMinMinutes: $("#exposure-minutes-min"),
   exposureMaxMinutes: $("#exposure-minutes-max"),
+  exposureMinScore: $("#exposure-score-min"),
+  exposureMaxScore: $("#exposure-score-max"),
   exposureSettingsStatus: $("#exposure-settings-status"),
   saveExposureSettings: $("#save-exposure-settings"),
   gradesView: $("#grades-view"),
@@ -186,6 +194,9 @@ const elements = {
   manualGroupCount: $("#manual-group-count"),
   manualGroupSizePreview: $("#manual-group-size-preview"),
   prepareManualGroupsButton: $("#prepare-manual-groups-button"),
+  teacherGroupSetup: $("#teacher-group-setup"),
+  teacherGroupPlanName: $("#teacher-group-plan-name"),
+  teacherGroupWorkspace: $("#teacher-group-workspace"),
   generateGroupsButton: $("#generate-groups-button"),
   addGroupButton: $("#add-group-button"),
   groupPlanNameField: $(".group-plan-name-field"),
@@ -289,6 +300,8 @@ function showLogin(message = "") {
   state.activeGroupPlanId = null;
   state.groupPlanEditing = false;
   state.draftGroups = [];
+  state.teacherGroupMode = null;
+  state.teacherCurrentGroup = null;
   state.exposureTimeSettings = null;
   if (typeof resetQuickActivities === "function") resetQuickActivities(false);
   state.appView = "daily";
@@ -1513,10 +1526,10 @@ function gradeCellStyle(value) {
 function renderGradeMatrix(matrix) {
   elements.gradeMatrixHead.innerHTML = `
     <tr>
-      <th class="grade-student-heading" rowspan="2">Estudiante</th>
-      ${matrix.weeks.map((week) => `<th class="grade-week-heading" colspan="2"><span>${week.label}</span><small>${formatGradeRange(week.start_on, week.end_on)}</small></th>`).join("")}
+      <th class="grade-student-heading">Estudiante</th>
+      ${matrix.weeks.map((week) => `<th class="grade-week-heading"><span>${week.label}</span><small>${formatGradeRange(week.start_on, week.end_on)}</small></th>`).join("")}
     </tr>
-    <tr>${matrix.weeks.map(() => '<th class="grade-subheading">Individual</th><th class="grade-subheading">Grupal</th>').join("")}</tr>`;
+  `;
   const renderCell = (value, studentId, week, type) => value === null
     ? '<td class="grade-missing" title="Sin nota registrada">-</td>'
     : `<td class="grade-value" style="${gradeCellStyle(value)}"><button class="grade-cell-button" type="button" data-grade-student="${studentId}" data-grade-week="${week}" data-grade-type="${type}" title="Ver detalle de nota ${type === "group" ? "grupal" : "individual"} de la Semana ${week}">${Number(value).toFixed(2)}</button></td>`;
@@ -1525,8 +1538,45 @@ function renderGradeMatrix(matrix) {
       <th class="grade-student-name"><span>${escapeHtml(student.display_name)}</span><small>${escapeHtml(student.external_ref)}</small></th>
       ${student.averages.map((value, index) => `
         ${renderCell(value, student.student_id, index + 1, "individual")}
-        ${renderCell(student.group_averages[index], student.student_id, index + 1, "group")}
       `).join("")}
+    </tr>`).join("");
+  elements.gradeMatrixScroll.hidden = false;
+  elements.gradeLegend.hidden = false;
+}
+
+function renderGroupEventMatrix(matrix) {
+  elements.gradeMatrixHead.innerHTML = `
+    <tr>
+      <th class="grade-student-heading">Estudiante / Grupo</th>
+      ${(matrix.events || []).map((event) => `<th class="grade-week-heading"><span>${escapeHtml(event)}</span></th>`).join("")}
+    </tr>`;
+  elements.gradeMatrixBody.innerHTML = (matrix.students || []).map((student) => `
+    <tr>
+      <th class="grade-student-name">
+        <span>${escapeHtml(student.display_name)}</span>
+        <small>${escapeHtml(student.external_ref)} · ${escapeHtml(student.group_name || "Sin grupo registrado")}</small>
+      </th>
+      ${(student.event_scores || []).map((value, index) => value === null
+        ? '<td class="grade-missing">-</td>'
+        : `<td class="grade-value" style="${gradeCellStyle(value)}"><button class="grade-cell-button" type="button" data-grade-event="${index}" data-grade-student="${student.student_id}" title="Ver detalle del evento">${Number(value).toFixed(2)}</button></td>`
+      ).join("")}
+    </tr>`).join("") || '<tr><td colspan="8" class="grade-missing">Sin notas grupales registradas.</td></tr>';
+  elements.gradeMatrixScroll.hidden = false;
+  elements.gradeLegend.hidden = false;
+}
+
+function renderCaceriaMatrix(matrix) {
+  elements.gradeMatrixHead.innerHTML = `
+    <tr>
+      <th class="grade-student-heading">Estudiante</th>
+      ${(matrix.weeks || []).map((week) => `<th class="grade-week-heading"><span>${week.label}</span><small>${formatGradeRange(week.start_on, week.end_on)}</small></th>`).join("")}
+    </tr>`;
+  elements.gradeMatrixBody.innerHTML = (matrix.students || []).map((student) => `
+    <tr>
+      <th class="grade-student-name"><span>${escapeHtml(student.display_name)}</span><small>${escapeHtml(student.external_ref)}</small></th>
+      ${(student.scores || []).map((score, index) => score.points === 0 && !score.details?.length
+        ? '<td class="grade-missing">-</td>'
+        : `<td class="grade-value" style="${gradeCellStyle(Math.min(score.points, 1000) / 1000)}"><button class="grade-cell-button" type="button" data-caceria-week="${index + 1}" data-caceria-student="${student.student_id}" title="Ver detalle de cacería">${Number(score.points).toLocaleString("es")}</button></td>`).join("")}
     </tr>`).join("");
   elements.gradeMatrixScroll.hidden = false;
   elements.gradeLegend.hidden = false;
@@ -1585,6 +1635,73 @@ function renderGroupGradeDetails(details) {
   elements.gradeDetailDialog.showModal();
 }
 
+async function showEventGradeDetail(studentId, eventIndex) {
+  const courseId = state.gradeMatrix?.course_id;
+  const event = state.gradeMatrix?.events?.[eventIndex];
+  if (!courseId || !event) return;
+  elements.gradeDetailTitle.textContent = "Cargando detalle...";
+  elements.gradeDetailSubtitle.textContent = "";
+  elements.gradeDetailSummary.innerHTML = "";
+  elements.gradeDetailList.innerHTML = "";
+  elements.gradeDetailDialog.classList.add("is-group-detail");
+  elements.gradeDetailDialog.showModal();
+  try {
+    const details = await api(
+      `/courses/${courseId}/group-event-grades/details?student_id=${studentId}&event=${encodeURIComponent(event)}`,
+    );
+    elements.gradeDetailTitle.textContent = details.student_name;
+    elements.gradeDetailSubtitle.textContent = details.event;
+    elements.gradeDetailSummary.innerHTML =
+      `<strong>${details.total}</strong><span>exposición${details.total === 1 ? "" : "es"} registradas</span>`;
+    elements.gradeDetailList.innerHTML = details.expositions.map((item) => `
+      <article class="grade-detail-card">
+        <div class="grade-detail-card-heading">
+          <h3>${escapeHtml(item.group_name)}</h3>
+          <time datetime="${item.recorded_at}">${escapeHtml(formatDate(item.recorded_at))}</time>
+        </div>
+        <dl class="grade-detail-fields">
+          <div><dt>Nota individual</dt><dd>${formatGradeValue(item.individual_score)}</dd></div>
+          <div><dt>Nota grupal</dt><dd>${formatGradeValue(item.group_score)}</dd></div>
+          <div><dt>Nota final</dt><dd>${formatGradeValue(item.final_score)}</dd></div>
+          <div><dt>Comentario individual</dt><dd>${escapeHtml(item.individual_comment || "—")}</dd></div>
+          <div><dt>Comentario grupal</dt><dd>${escapeHtml(item.group_comment || "—")}</dd></div>
+        </dl>
+      </article>`).join("") || '<p class="grade-detail-empty">Sin exposiciones registradas para este evento.</p>';
+  } catch (error) {
+    elements.gradeDetailDialog.close();
+    notify(error.message, true);
+  }
+}
+
+async function showCaceriaGradeDetail(studentId, week) {
+  const student = state.caceriaMatrix?.students?.find((item) => item.student_id === studentId);
+  const score = student?.scores?.[week - 1];
+  if (!student || !score) return;
+  const weekInfo = state.caceriaMatrix.weeks[week - 1];
+  elements.gradeDetailDialog.classList.remove("is-group-detail");
+  elements.gradeDetailTitle.textContent = student.display_name;
+  elements.gradeDetailSubtitle.textContent =
+    `${weekInfo.label} · ${formatGradeRange(weekInfo.start_on, weekInfo.end_on)}`;
+  elements.gradeDetailSummary.innerHTML =
+    `<strong>${Number(score.points).toLocaleString("es")}</strong><span>puntos totales de cacería</span>`;
+  elements.gradeDetailList.innerHTML = (score.details || []).map((item) => `
+    <article class="grade-detail-card">
+      <div class="grade-detail-card-heading">
+        <h3>${escapeHtml(item.title)}</h3>
+        <time datetime="${item.activity_date}">${escapeHtml(formatDay(item.activity_date))}</time>
+      </div>
+      <dl class="grade-detail-fields">
+        <div><dt>Origen</dt><dd>${item.source === "wayground" ? "Wayground" : "Cacería en vivo"}</dd></div>
+        <div><dt>Puesto</dt><dd>${item.rank}°</dd></div>
+        <div><dt>Puntaje</dt><dd>${Number(item.points).toLocaleString("es")}</dd></div>
+        <div><dt>Correctas</dt><dd>${item.correct}</dd></div>
+        <div><dt>Incorrectas</dt><dd>${item.incorrect}</dd></div>
+        <div><dt>Preguntas</dt><dd>${item.question_count}</dd></div>
+      </dl>
+    </article>`).join("") || '<p class="grade-detail-empty">Sin cacerías registradas en esta semana.</p>';
+  elements.gradeDetailDialog.showModal();
+}
+
 async function loadGradeDetails(studentId, week, gradeType) {
   const cycleId = Number(elements.gradeCycle.value) || state.gradeCycleId;
   const courseId = state.gradeMatrix?.course_id;
@@ -1633,9 +1750,17 @@ async function loadGradeMatrix() {
   }
   elements.gradeAnalysisNote.textContent = "Cargando análisis semanal...";
   try {
-    state.gradeMatrix = await api(`/courses/${courseId}/weekly-grades?cycle_id=${cycleId}`);
-    renderGradeMatrix(state.gradeMatrix);
-    elements.gradeAnalysisNote.textContent = `${state.gradeMatrix.students.length} estudiantes activos · escala de 0 a 5`;
+    const [matrix, caceria] = await Promise.all([
+      api(`/courses/${courseId}/weekly-grades?cycle_id=${cycleId}`),
+      api(`/courses/${courseId}/weekly-caceria-scores?cycle_id=${cycleId}`),
+    ]);
+    state.gradeMatrix = matrix;
+    state.caceriaMatrix = caceria;
+    if (state.gradeSubsection === "group") renderGroupEventMatrix(matrix);
+    else if (state.gradeSubsection === "caceria") renderCaceriaMatrix(caceria);
+    else renderGradeMatrix(matrix);
+    elements.gradeAnalysisNote.textContent =
+      `${matrix.students.length} estudiantes activos · análisis en tres subsecciones`;
   } catch (error) {
     elements.gradeAnalysisNote.textContent = error.message;
   }
@@ -2029,8 +2154,11 @@ async function loadExposureTimeSettings() {
     state.exposureTimeSettings = settings;
     elements.exposureMinMinutes.value = settings.min_minutes;
     elements.exposureMaxMinutes.value = settings.max_minutes;
+    elements.exposureMinScore.value = settings.min_score ?? 0;
+    elements.exposureMaxScore.value = settings.max_score ?? 5;
     elements.exposureSettingsStatus.textContent =
-      "Los tiempos se aplicarán a las próximas presentaciones.";
+      `Los tiempos y la escala de notas (${settings.min_score ?? 0} a ${settings.max_score ?? 5}) se aplicarán a las próximas presentaciones.`;
+    updateExpoScoreLabels();
     updateSelectionControls();
   } catch (error) {
     if (state.course?.id === courseId) {
@@ -2405,12 +2533,273 @@ function renderGroupEditor() {
 }
 
 function showGroupSetup(mode = elements.groupMethodSelect.value) {
-  const selectedMode = mode === "random" || mode === "manual" ? mode : "";
+  const selectedMode = mode === "random" || mode === "teacher" ? mode : "";
   const hasActivePlan = Boolean(state.activeGroupPlanId || state.groupPlanDraft);
   elements.groupMethodSelect.value = selectedMode;
   elements.groupSetupMethod.hidden = hasActivePlan;
   elements.groupGenerationForm.hidden = hasActivePlan || selectedMode !== "random";
-  elements.manualGroupSetup.hidden = hasActivePlan || selectedMode !== "manual";
+  if (elements.manualGroupSetup) {
+    elements.manualGroupSetup.hidden = true;
+  }
+  if (elements.teacherGroupSetup) {
+    elements.teacherGroupSetup.hidden = hasActivePlan || selectedMode !== "teacher";
+  }
+  if (selectedMode === "teacher" && !hasActivePlan) {
+    startTeacherGroupAssignment();
+  }
+}
+
+function startTeacherGroupAssignment() {
+  state.activeGroupPlanId = null;
+  state.groupPlanDraft = { teacher: true };
+  state.groupPlanEditing = true;
+  state.draftGroups = [];
+  state.teacherGroupMode = "building";
+  state.teacherCurrentGroup = { name: "Grupo 1", student_ids: [] };
+  elements.teacherGroupSetup.hidden = false;
+  elements.teacherGroupPlanName.value = "Asignación por docente";
+  elements.groupEditor.hidden = true;
+  document.querySelector(".group-editor-toolbar")?.setAttribute("hidden", "");
+  document.querySelector(".group-plan-name-field")?.setAttribute("hidden", "");
+  renderTeacherGroupWorkspace();
+}
+
+function teacherAssignedIds() {
+  const ids = state.draftGroups.flatMap((group) => group.student_ids.map(Number));
+  if (state.teacherCurrentGroup?.student_ids) {
+    ids.push(...state.teacherCurrentGroup.student_ids.map(Number));
+  }
+  return new Set(ids);
+}
+
+function teacherUnassignedStudents() {
+  const assigned = teacherAssignedIds();
+  return state.students
+    .filter((student) => !assigned.has(Number(student.id)))
+    .slice()
+    .sort((a, b) => (a.display_name || "").localeCompare(b.display_name || "", "es", {
+      sensitivity: "base",
+    }));
+}
+
+function renderTeacherGroupWorkspace() {
+  if (!elements.teacherGroupWorkspace) return;
+  const unassigned = teacherUnassignedStudents();
+  if (state.teacherGroupMode === "complete") {
+    renderTeacherCompleteDistribution();
+    return;
+  }
+  if (state.teacherGroupMode === "modifying") {
+    renderTeacherModifyDistribution();
+    return;
+  }
+
+  const current = state.teacherCurrentGroup;
+  const studentsById = new Map(state.students.map((student) => [Number(student.id), student]));
+  const currentMembers = current.student_ids
+    .map((id) => studentsById.get(Number(id)))
+    .filter(Boolean);
+  elements.teacherGroupWorkspace.innerHTML = `
+    <div class="teacher-assignment-columns">
+      <section class="teacher-student-panel">
+        <div class="teacher-panel-heading">
+          <h4>Estudiantes sin grupo</h4>
+          <span>${unassigned.length}</span>
+        </div>
+        <div class="teacher-student-list">
+          ${unassigned.length ? unassigned.map((student) => `
+            <button class="teacher-student-row" type="button" data-teacher-add="${student.id}">
+              <span><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></span>
+              <span aria-hidden="true">＋</span>
+            </button>
+          `).join("") : `<p class="group-empty">Todos los estudiantes ya tienen grupo o están en el grupo actual.</p>`}
+        </div>
+      </section>
+      <section class="teacher-current-group">
+        <div class="teacher-panel-heading">
+          <input class="field" type="text" maxlength="100" value="${escapeHtml(current.name)}" data-teacher-current-name aria-label="Nombre del grupo actual" />
+          <span>${currentMembers.length} estudiante${currentMembers.length === 1 ? "" : "s"}</span>
+        </div>
+        <div class="teacher-student-list">
+          ${currentMembers.length ? currentMembers.map((student) => `
+            <button class="teacher-student-row is-selected" type="button" data-teacher-remove="${student.id}">
+              <span><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></span>
+              <span aria-hidden="true">Quitar</span>
+            </button>
+          `).join("") : `<p class="group-empty">Selecciona estudiantes del panel izquierdo.</p>`}
+        </div>
+        <button class="button button-run" id="register-teacher-group" type="button"
+          ${current.student_ids.length ? "" : "disabled"}>Registrar grupo</button>
+      </section>
+    </div>
+    ${state.draftGroups.length ? `
+      <section class="teacher-assigned-panel">
+        <div class="teacher-panel-heading"><h4>Estudiantes con grupo</h4><span>${state.draftGroups.length} grupo${state.draftGroups.length === 1 ? "" : "s"}</span></div>
+        <div class="teacher-assigned-grid">
+          ${state.draftGroups.map((group) => `
+            <article class="teacher-assigned-card">
+              <h5>${escapeHtml(group.name)}</h5>
+              ${group.student_ids.map((id) => {
+                const student = studentsById.get(Number(id));
+                return student
+                  ? `<div><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></div>`
+                  : "";
+              }).join("")}
+            </article>
+          `).join("")}
+        </div>
+      </section>
+    ` : ""}`;
+}
+
+function nextTeacherGroupName() {
+  const names = new Set([
+    ...state.draftGroups.map((group) => group.name.toLocaleLowerCase()),
+    state.teacherCurrentGroup?.name?.toLocaleLowerCase(),
+  ].filter(Boolean));
+  let index = state.draftGroups.length + 1;
+  while (names.has(`grupo ${index}`)) index += 1;
+  return `Grupo ${index}`;
+}
+
+function registerTeacherGroup() {
+  const name = state.teacherCurrentGroup.name.trim();
+  if (!name) {
+    notify("Asigna un nombre al grupo antes de registrarlo.", true);
+    return;
+  }
+  if (!state.teacherCurrentGroup.student_ids.length) {
+    notify("Selecciona al menos un estudiante para registrar el grupo.", true);
+    return;
+  }
+  const names = [...state.draftGroups.map((group) => group.name), name];
+  if (new Set(names.map((item) => item.toLocaleLowerCase())).size !== names.length) {
+    notify("Los nombres de los grupos no se pueden repetir.", true);
+    return;
+  }
+  state.draftGroups.push({
+    name,
+    student_ids: [...state.teacherCurrentGroup.student_ids],
+  });
+  state.teacherCurrentGroup = null;
+  const unassigned = teacherUnassignedStudents();
+  if (!unassigned.length) {
+    state.teacherGroupMode = "complete";
+  } else {
+    state.teacherCurrentGroup = {
+      name: nextTeacherGroupName(),
+      student_ids: [],
+    };
+  }
+  renderTeacherGroupWorkspace();
+}
+
+function renderTeacherCompleteDistribution() {
+  const studentsById = new Map(state.students.map((student) => [Number(student.id), student]));
+  elements.teacherGroupWorkspace.innerHTML = `
+    <div class="teacher-complete-heading">
+      <div><h4>Distribución final</h4><p class="form-note">Todos los estudiantes tienen grupo.</p></div>
+    </div>
+    <div class="teacher-assigned-grid">
+      ${state.draftGroups.map((group) => `
+        <article class="teacher-assigned-card">
+          <h5>${escapeHtml(group.name)}</h5>
+          ${group.student_ids.map((id) => {
+            const student = studentsById.get(Number(id));
+            return student
+              ? `<div><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></div>`
+              : "";
+          }).join("")}
+        </article>
+      `).join("")}
+    </div>
+    <div class="teacher-group-actions">
+      <button class="button button-run" id="confirm-teacher-groups" type="button">Confirmar grupos</button>
+      <button class="button button-quiet" id="modify-teacher-groups" type="button">Modificar grupos</button>
+    </div>`;
+}
+
+function renderTeacherModifyDistribution() {
+  const unassigned = teacherUnassignedStudents();
+  elements.teacherGroupWorkspace.innerHTML = `
+    <div class="teacher-complete-heading">
+      <div><h4>Modificar distribución</h4><p class="form-note">Puedes mover estudiantes entre grupos o devolverlos a estudiantes sin grupo.</p></div>
+    </div>
+    <div class="teacher-assignment-columns">
+      <section class="teacher-student-panel">
+        <div class="teacher-panel-heading"><h4>Estudiantes sin grupo</h4><span>${unassigned.length}</span></div>
+        <div class="teacher-student-list">${unassigned.map((student) => `
+          <div class="teacher-student-row">
+            <span><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></span>
+            <select class="field" data-teacher-move="${student.id}" aria-label="Asignar a ${escapeHtml(student.display_name)}">
+              <option value="-1" selected>Sin grupo</option>
+              ${state.draftGroups.map((group, index) => `<option value="${index}">${escapeHtml(group.name)}</option>`).join("")}
+            </select>
+          </div>`).join("") || `<p class="group-empty">No hay estudiantes sin grupo.</p>`}</div>
+      </section>
+      <section class="teacher-modify-groups">
+        ${state.draftGroups.map((group, groupIndex) => `
+          <article class="teacher-assigned-card">
+            <input class="field" type="text" maxlength="100" value="${escapeHtml(group.name)}" data-teacher-group-name="${groupIndex}" aria-label="Nombre de ${escapeHtml(group.name)}" />
+            ${group.student_ids.map((id) => {
+              const student = state.students.find((item) => Number(item.id) === Number(id));
+              return student ? `
+                <div class="teacher-modify-member">
+                  <span><strong>${escapeHtml(student.display_name)}</strong><small>${escapeHtml(student.external_ref)}</small></span>
+                  <select class="field" data-teacher-move="${student.id}" aria-label="Mover a ${escapeHtml(student.display_name)}">
+                    <option value="-1">Sin grupo</option>
+                    ${state.draftGroups.map((option, index) => `<option value="${index}" ${index === groupIndex ? "selected" : ""}>${escapeHtml(option.name)}</option>`).join("")}
+                  </select>
+                </div>` : "";
+            }).join("")}
+          </article>
+        `).join("")}
+      </section>
+    </div>
+    <div class="teacher-group-actions">
+      <button class="button button-run" id="confirm-teacher-groups" type="button">Confirmar grupos</button>
+      <button class="button button-quiet" id="cancel-teacher-modify" type="button">Volver</button>
+    </div>`;
+}
+
+async function confirmTeacherGroups() {
+  if (!state.course) return;
+  const names = state.draftGroups.map((group) => group.name.trim());
+  if (!names.length || names.some((name) => !name)
+    || new Set(names.map((name) => name.toLocaleLowerCase())).size !== names.length) {
+    notify("Completa nombres únicos para todos los grupos.", true);
+    return;
+  }
+  const assigned = state.draftGroups.flatMap((group) => group.student_ids.map(Number));
+  if (new Set(assigned).size !== assigned.length) {
+    notify("Cada estudiante solo puede pertenecer a un grupo.", true);
+    return;
+  }
+  if (assigned.length !== state.students.length) {
+    notify("Todos los estudiantes deben tener un grupo antes de confirmar.", true);
+    return;
+  }
+  const maxGroupSize = Math.max(...state.draftGroups.map((group) => group.student_ids.length));
+  try {
+    const plan = await api(`/courses/${state.course.id}/group-plans/confirm`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: elements.teacherGroupPlanName.value.trim(),
+        max_group_size: maxGroupSize,
+        groups: state.draftGroups,
+      }),
+    });
+    state.groupPlans = [plan, ...state.groupPlans.filter((item) => item.id !== plan.id)];
+    state.activeGroupPlanId = plan.id;
+    state.groupPlanDraft = null;
+    state.groupPlanEditing = false;
+    state.teacherGroupMode = null;
+    state.teacherCurrentGroup = null;
+    applyGroupPlan(plan);
+    notify("Grupos confirmados y guardados.");
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 function nextGroupName() {
@@ -2460,11 +2849,15 @@ function renderGroupPlans() {
   elements.deleteGroupPlanButton.disabled = !state.activeGroupPlanId;
   elements.generateGroupsButton.disabled = !state.course || !state.students.length;
   elements.groupMethodSelect.disabled = !state.course || !state.students.length;
-  elements.manualGroupCount.max = String(Math.min(100, state.students.length || 1));
-  if (!Number(elements.manualGroupCount.value) || Number(elements.manualGroupCount.value) > state.students.length) {
-    elements.manualGroupCount.value = String(Math.min(5, state.students.length || 1));
+  if (elements.manualGroupCount) {
+    elements.manualGroupCount.max = String(Math.min(100, state.students.length || 1));
+    if (!Number(elements.manualGroupCount.value) || Number(elements.manualGroupCount.value) > state.students.length) {
+      elements.manualGroupCount.value = String(Math.min(5, state.students.length || 1));
+    }
   }
-  updateManualGroupSizePreview();
+  if (typeof updateManualGroupSizePreview === "function" && elements.manualGroupCount) {
+    updateManualGroupSizePreview();
+  }
   if (state.activeGroupPlanId) elements.groupPlanSelect.value = String(state.activeGroupPlanId);
   renderGroupEditor();
 }
@@ -2551,6 +2944,8 @@ function generateGroupPlan(event) {
 }
 
 function updateManualGroupSizePreview() {
+  if (!elements.manualGroupCount || !elements.manualGroupSizePreview
+    || !elements.prepareManualGroupsButton) return;
   const studentCount = state.students.length;
   const groupCount = Number(elements.manualGroupCount.value);
   if (!studentCount) {
@@ -4178,6 +4573,7 @@ function renderExpoPlanOptions() {
   else if (savedPlans.length) select.value = String(savedPlans[0].id);
   select.disabled = !savedPlans.length;
   updateSelectionControls();
+  loadSelectedExpositions();
 }
 
 function secureRandomInt(maxExclusive) {
@@ -4265,16 +4661,120 @@ function showGroupExposition(candidate) {
   if (!flow || !candidate) return;
   flow.excluded.add(Number(candidate.id));
   flow.order = flow.shuffleOrder ? secureShuffle(candidate.members) : [...candidate.members];
-  setupExpoGrades(candidate);
   renderExpoOrder();
-  setupExpoTimer(flow.minMs, flow.maxMs);
-  const remaining = groupStageCandidates().length;
-  $("#expo-next-group").hidden = remaining === 0;
+  $("#expo-order-label").textContent = "GRUPO ELEGIDO · INTEGRANTES";
+  $("#expo-timer").hidden = true;
+  $("#expo-grades-form").hidden = true;
+  $("#expo-selection-actions").hidden = false;
+  $("#expo-next-group").hidden = true;
   $("#expo-panel").hidden = false;
   elements.selectionStage.querySelector(".selection-stage-frame").classList.add("has-pick");
-  $("#stage-footnote").textContent = remaining
-    ? `Quedan ${remaining} grupo${remaining === 1 ? "" : "s"} por elegir.`
-    : "Este fue el último grupo disponible.";
+  $("#stage-footnote").textContent =
+    "Registra este grupo para iniciarlo después, o sal del resultado para elegir otro.";
+  state.pendingSelectedCandidate = candidate;
+  $("#expo-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+async function loadSelectedExpositions() {
+  if (!state.course) return;
+  try {
+    const items = await api(`/courses/${state.course.id}/selected-group-expositions`);
+    state.selectedExpositions = items;
+    const panel = $("#selected-exposures-panel");
+    const list = $("#selected-exposures-list");
+    const count = $("#selected-exposures-count");
+    if (!panel || !list || !count) return;
+    panel.hidden = items.length === 0;
+    count.textContent = String(items.length);
+    list.innerHTML = items.map((item) => `
+      <article class="selected-exposition-row">
+        <div>
+          <strong>${escapeHtml(item.group_name)}</strong>
+          <small>${item.member_ids.length} integrante${item.member_ids.length === 1 ? "" : "s"} · ${formatDate(item.selected_at)}</small>
+        </div>
+        <button class="button button-add" type="button" data-start-selected-exposition="${item.id}">
+          Registrar exposición
+        </button>
+      </article>
+    `).join("");
+  } catch (error) {
+    notify(error.message, true);
+  }
+}
+
+async function registerSelectedCandidate() {
+  const candidate = state.pendingSelectedCandidate;
+  if (!candidate || !state.course) return;
+  const plan = selectedExpoPlan();
+  const button = $("#expo-register-selected");
+  setBusy(button, true, "Registrando...");
+  try {
+    await api(`/courses/${state.course.id}/selected-group-expositions`, {
+      method: "POST",
+      body: JSON.stringify({
+        group_name: candidate.display_name,
+        member_ids: candidate.members.map((member) => member.id),
+        group_plan_id: plan?.id ?? null,
+        class_session_id: state.session?.id ?? null,
+      }),
+    });
+    await loadSelectedExpositions();
+    notify("Grupo seleccionado registrado. Puedes iniciarlo en «Iniciar exposiciones».");
+    closeSelectionStage();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function openSelectedExposition(selectedId) {
+  const selected = state.selectedExpositions.find((item) => item.id === selectedId);
+  if (!selected || !state.course) return;
+  const names = new Map(state.students.map((student) => [Number(student.id), student]));
+  const members = selected.member_ids
+    .map((id) => names.get(Number(id)))
+    .filter(Boolean)
+    .map((student) => ({ id: student.id, name: student.display_name }));
+  if (!members.length) {
+    notify("El grupo seleccionado ya no tiene integrantes activos.", true);
+    return;
+  }
+  const settings = state.exposureTimeSettings;
+  if (!settings) {
+    notify("No se pudieron cargar los tiempos de exposición.", true);
+    return;
+  }
+  state.stageFlow = {
+    kind: "group",
+    plan: selectedExpoPlan(),
+    selectedId,
+    excluded: new Set(),
+    shuffleOrder: false,
+    order: members,
+    minMs: Number(settings.min_minutes) * 60000,
+    maxMs: Number(settings.max_minutes) * 60000,
+  };
+  if (!elements.selectionStage.open) elements.selectionStage.showModal();
+  $("#stage-result").hidden = false;
+  $("#stage-done").hidden = false;
+  $("#stage-status").textContent = "REGISTRAR EXPOSICIÓN";
+  $("#stage-heading").textContent = selected.group_name;
+  $("#stage-winners").innerHTML = "";
+  $("#stage-result-meta").textContent = `${members.length} integrante${members.length === 1 ? "" : "s"}`;
+  $("#stage-footnote").textContent =
+    "Inicia el tiempo y registra las notas al finalizar.";
+  $("#expo-panel").hidden = false;
+  $("#expo-selection-actions").hidden = true;
+  $("#expo-timer").hidden = false;
+  $("#expo-grades-form").hidden = false;
+  $("#expo-next-group").hidden = true;
+  setupExpoGrades({
+    display_name: selected.group_name,
+    members,
+  }, selectedId);
+  renderExpoOrder();
+  setupExpoTimer(state.stageFlow.minMs, state.stageFlow.maxMs);
   $("#expo-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
@@ -4298,6 +4798,17 @@ $("#expo-next-group").addEventListener("click", async () => {
   await runGroupSpin();
 });
 
+$("#expo-register-selected")?.addEventListener("click", registerSelectedCandidate);
+$("#expo-reject-selected")?.addEventListener("click", () => {
+  if (!window.confirm("¿Salir sin registrar el grupo seleccionado?")) return;
+  closeSelectionStage();
+});
+$("#selected-exposures-list")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-start-selected-exposition]");
+  if (!button) return;
+  openSelectedExposition(Number(button.dataset.startSelectedExposition));
+});
+
 /* ==========================================================================
    Notas de la exposición grupal.
    Debajo del cronómetro el docente registra una nota grupal y una nota
@@ -4311,7 +4822,23 @@ function parseExpoScore(rawValue) {
   const raw = String(rawValue).trim().replace(",", ".");
   if (raw === "" || !/^\d*(?:\.\d*)?$/.test(raw) || raw === ".") return null;
   const score = Number(raw);
-  return Number.isFinite(score) && score >= 0 && score <= 5 ? score : null;
+  const settings = state.exposureTimeSettings;
+  const min = Number(settings?.min_score ?? 0);
+  const max = Number(settings?.max_score ?? 5);
+  return Number.isFinite(score) && score >= min && score <= max ? score : null;
+}
+
+function updateExpoScoreLabels() {
+  const min = state.exposureTimeSettings?.min_score ?? 0;
+  const max = state.exposureTimeSettings?.max_score ?? 5;
+  const groupLabel = $("#expo-group-score-label");
+  const groupInput = $("#expo-group-score");
+  if (groupLabel) groupLabel.textContent = `Nota grupal (${min} a ${max})`;
+  if (groupInput) groupInput.setAttribute("aria-label", `Nota grupal de ${min} a ${max}`);
+  document.querySelectorAll("[data-expo-score][data-grade-score]").forEach((input) => {
+    const name = input.closest("tr")?.querySelector(".expo-grade-name strong")?.textContent || "integrante";
+    input.setAttribute("aria-label", `Nota individual de ${name}, de ${min} a ${max}`);
+  });
 }
 
 function expoGradesUnsaved() {
@@ -4356,7 +4883,7 @@ function markExpoGradesDirty() {
   renderExpoGradesStatus();
 }
 
-function setupExpoGrades(candidate) {
+function setupExpoGrades(candidate, selectedId = null) {
   const flow = state.stageFlow;
   flow.grading = {
     groupName: candidate.display_name,
@@ -4365,9 +4892,11 @@ function setupExpoGrades(candidate) {
     durationSeconds: null,
     dirty: false,
     busy: false,
+    selectedId,
   };
   const form = $("#expo-grades-form");
   form.reset();
+  $("#expo-event").value = "";
   $("#expo-grades-label").textContent = `NOTAS · ${candidate.display_name}`.toLocaleUpperCase();
   // Con sesión activa se respeta la asistencia marcada; sin sesión, quien fue
   // marcado para la ronda se asume presente.
@@ -4376,12 +4905,15 @@ function setupExpoGrades(candidate) {
     const id = Number(member.id);
     const present = listed && isPresent(id);
     const name = escapeHtml(member.name);
+    const min = state.exposureTimeSettings?.min_score ?? 0;
+    const max = state.exposureTimeSettings?.max_score ?? 5;
     return `<tr data-grade-row="${id}" data-grade-listed="${listed}" class="${present ? "" : "is-absent"}">
       <td class="expo-grade-position" data-grade-position></td>
       <td class="expo-grade-name"><strong>${name}</strong>${listed ? "" : "<small>No marcado para esta ronda</small>"}</td>
       <td class="expo-grade-present"><input type="checkbox" data-grade-present="${id}" ${present ? "checked" : ""} aria-label="${name} estuvo presente" /></td>
       <td class="expo-grade-score"><input class="field participation-score" type="password" inputmode="decimal"
-        autocomplete="new-password" maxlength="6" data-expo-score data-grade-score="${id}" aria-label="Nota individual de ${name}, de 0 a 5" /></td>
+        autocomplete="new-password" maxlength="6" data-expo-score data-grade-score="${id}" aria-label="Nota individual de ${name}, de ${min} a ${max}" /></td>
+      <td class="expo-grade-comment"><textarea class="field" rows="2" maxlength="1000" data-expo-comment="${id}" aria-label="Comentario individual de ${name}" placeholder="Comentario individual"></textarea></td>
     </tr>`;
   };
   $("#expo-member-grades").innerHTML =
@@ -4390,6 +4922,7 @@ function setupExpoGrades(candidate) {
   form.querySelectorAll("[data-expo-score]").forEach((input) => { input.dataset.lastValid = ""; });
   applyExpoGradesVisibility();
   renderExpoGradesStatus();
+  updateExpoFinalScores();
 }
 
 // Reordena las filas ya escritas (sin perder lo tecleado) cuando se vuelve a
@@ -4420,11 +4953,30 @@ function applyExpoGradesVisibility() {
   });
 }
 
+function updateExpoFinalScores() {
+  const groupScore = parseExpoScore($("#expo-group-score").value);
+  const table = $("#expo-final-score-table");
+  if (!table) return;
+  table.innerHTML = [...document.querySelectorAll("#expo-member-grades [data-grade-row]")]
+    .map((item) => {
+      const id = Number(item.dataset.gradeRow);
+      const name = item.querySelector(".expo-grade-name strong")?.textContent || `Estudiante ${id}`;
+      const present = item.querySelector("[data-grade-present]")?.checked;
+      const individualInput = item.querySelector("[data-grade-score]");
+      const individual = present ? parseExpoScore(individualInput?.value) : null;
+      const final = individual !== null && groupScore !== null
+        ? individual + groupScore
+        : null;
+      return `<tr><td>${escapeHtml(name)}</td><td>${final === null ? "—" : Number(final).toFixed(2)}</td></tr>`;
+    }).join("");
+}
+
 $("#expo-grades-reveal").addEventListener("change", applyExpoGradesVisibility);
 
 $("#expo-grades-form").addEventListener("input", (event) => {
   if (event.target.id === "expo-grades-reveal") return;
   markExpoGradesDirty();
+  updateExpoFinalScores();
 });
 
 $("#expo-member-grades").addEventListener("change", (event) => {
@@ -4436,7 +4988,9 @@ $("#expo-member-grades").addEventListener("change", (event) => {
 $("#expo-copy-group-score").addEventListener("click", () => {
   const groupInput = $("#expo-group-score");
   if (parseExpoScore(groupInput.value) === null) {
-    notify("Escribe primero la nota grupal (0 a 5).", true);
+    const min = state.exposureTimeSettings?.min_score ?? 0;
+    const max = state.exposureTimeSettings?.max_score ?? 5;
+    notify(`Escribe primero la nota grupal (${min} a ${max}).`, true);
     groupInput.focus();
     return;
   }
@@ -4447,6 +5001,7 @@ $("#expo-copy-group-score").addEventListener("click", () => {
     input.dataset.lastValid = input.value;
   });
   markExpoGradesDirty();
+  updateExpoFinalScores();
 });
 
 $("#expo-grades-form").addEventListener("submit", async (event) => {
@@ -4457,7 +5012,9 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
   const groupInput = $("#expo-group-score");
   const groupScore = parseExpoScore(groupInput.value);
   if (groupScore === null) {
-    notify("La nota grupal debe ser un número entre 0 y 5.", true);
+    const min = state.exposureTimeSettings?.min_score ?? 0;
+    const max = state.exposureTimeSettings?.max_score ?? 5;
+    notify(`La nota grupal debe ser un número entre ${min} y ${max}.`, true);
     groupInput.focus();
     return;
   }
@@ -4465,12 +5022,15 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
   let position = 0;
   for (const item of document.querySelectorAll("#expo-member-grades [data-grade-row]")) {
     const input = item.querySelector("[data-grade-score]");
+    const commentInput = item.querySelector("[data-expo-comment]");
     const present = item.querySelector("[data-grade-present]").checked;
     const name = item.querySelector(".expo-grade-name strong").textContent;
     const empty = input.value.trim() === "";
     const score = empty ? null : parseExpoScore(input.value);
     if (!empty && score === null) {
-      notify(`La nota de ${name} debe ser un número entre 0 y 5.`, true);
+      const min = state.exposureTimeSettings?.min_score ?? 0;
+      const max = state.exposureTimeSettings?.max_score ?? 5;
+      notify(`La nota de ${name} debe ser un número entre ${min} y ${max}.`, true);
       input.focus();
       return;
     }
@@ -4485,6 +5045,8 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
       student_id: Number(item.dataset.gradeRow),
       present,
       score,
+      comment: commentInput?.value.trim() || null,
+      final_score: score === null ? null : groupScore + score,
       // El orden solo es un dato real cuando se sorteó.
       position: listed && flow.shuffleOrder ? position : null,
     });
@@ -4492,6 +5054,12 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
   const duration = expoDurationSeconds();
   if (duration !== null) grading.durationSeconds = duration;
   const comment = $("#expo-grades-comment").value.trim() || null;
+  const expositionEvent = $("#expo-event").value;
+  if (!expositionEvent) {
+    notify("Selecciona el evento de esta exposición.", true);
+    $("#expo-event").focus();
+    return;
+  }
   const button = $("#expo-grades-save");
   const basePath = `/courses/${state.course.id}/group-expositions`;
   grading.busy = true;
@@ -4505,6 +5073,7 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
             members,
             comment,
             duration_seconds: grading.durationSeconds,
+            event: expositionEvent,
           }),
         })
       : await api(basePath, {
@@ -4517,6 +5086,8 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
             class_session_id: state.session?.id ?? null,
             comment,
             duration_seconds: grading.durationSeconds,
+            event: expositionEvent,
+            selected_id: grading.selectedId,
           }),
         });
     const updating = Boolean(grading.expositionId);
@@ -5184,21 +5755,37 @@ elements.exposureSettingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const minMinutes = Number(elements.exposureMinMinutes.value);
   const maxMinutes = Number(elements.exposureMaxMinutes.value);
+  const minScore = Number(elements.exposureMinScore.value);
+  const maxScore = Number(elements.exposureMaxScore.value);
   if (!Number.isInteger(minMinutes) || !Number.isInteger(maxMinutes)
     || minMinutes < 1 || maxMinutes > 240 || minMinutes > maxMinutes) {
     elements.exposureSettingsStatus.textContent =
       "El mínimo debe ser menor o igual al máximo, entre 1 y 240 minutos.";
     return;
   }
+  if (!Number.isFinite(minScore) || !Number.isFinite(maxScore)
+    || minScore < 0 || maxScore > 1000 || minScore >= maxScore) {
+    elements.exposureSettingsStatus.textContent =
+      "La nota mínima debe ser menor que la máxima y ambas deben estar entre 0 y 1000.";
+    return;
+  }
   setBusy(elements.saveExposureSettings, true, "Guardando...");
   try {
     const settings = await api(`/courses/${state.course.id}/exposure-time-settings`, {
       method: "PUT",
-      body: JSON.stringify({ min_minutes: minMinutes, max_minutes: maxMinutes }),
+      body: JSON.stringify({
+        min_minutes: minMinutes,
+        max_minutes: maxMinutes,
+        min_score: minScore,
+        max_score: maxScore,
+      }),
     });
     elements.exposureMinMinutes.value = settings.min_minutes;
     elements.exposureMaxMinutes.value = settings.max_minutes;
+    elements.exposureMinScore.value = settings.min_score;
+    elements.exposureMaxScore.value = settings.max_score;
     state.exposureTimeSettings = settings;
+    updateExpoScoreLabels();
     elements.exposureSettingsStatus.textContent =
       "Configuración guardada. Se aplicará a las próximas presentaciones.";
     updateSelectionControls();
@@ -5223,7 +5810,37 @@ elements.gradeCycle.addEventListener("change", () => {
   loadGradeMatrix();
 });
 elements.gradeCourse.addEventListener("change", loadGradeMatrix);
+document.querySelectorAll("[data-grade-subsection]").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll("[data-grade-subsection]").forEach((item) =>
+      item.classList.toggle("active", item === button));
+    state.gradeSubsection = button.dataset.gradeSubsection;
+    if (state.gradeSubsection === "group") {
+      if (state.gradeMatrix) renderGroupEventMatrix(state.gradeMatrix);
+    } else if (state.gradeSubsection === "caceria") {
+      if (state.caceriaMatrix) renderCaceriaMatrix(state.caceriaMatrix);
+    } else if (state.gradeMatrix) {
+      renderGradeMatrix(state.gradeMatrix);
+    }
+  });
+});
 elements.gradeMatrixBody.addEventListener("click", (event) => {
+  const caceriaButton = event.target.closest("[data-caceria-student]");
+  if (caceriaButton) {
+    showCaceriaGradeDetail(
+      Number(caceriaButton.dataset.caceriaStudent),
+      Number(caceriaButton.dataset.caceriaWeek),
+    );
+    return;
+  }
+  const eventButton = event.target.closest("[data-grade-event]");
+  if (eventButton) {
+    showEventGradeDetail(
+      Number(eventButton.dataset.gradeStudent),
+      Number(eventButton.dataset.gradeEvent),
+    );
+    return;
+  }
   const button = event.target.closest("[data-grade-student]");
   if (!button) return;
   loadGradeDetails(
@@ -5250,17 +5867,31 @@ elements.groupMethodSelect.addEventListener("change", () => {
   showGroupSetup(mode);
   if (mode === "random") {
     elements.groupMaxSize.focus();
-  } else if (mode === "manual") {
-    elements.manualGroupCount.value = String(Math.min(5, state.students.length || 1));
-    updateManualGroupSizePreview();
-    elements.manualGroupCount.focus();
+  } else if (mode === "teacher") {
+    elements.teacherGroupPlanName?.focus();
   }
 });
 document.querySelectorAll("[data-back-to-group-methods]").forEach((button) => {
-  button.addEventListener("click", () => showGroupSetup(""));
+  button.addEventListener("click", () => {
+    if (state.teacherGroupMode) {
+      state.teacherGroupMode = null;
+      state.teacherCurrentGroup = null;
+      state.groupPlanDraft = null;
+      state.groupPlanEditing = false;
+      state.draftGroups = [];
+      elements.groupEditor.hidden = false;
+      document.querySelector(".group-editor-toolbar")?.removeAttribute("hidden");
+      document.querySelector(".group-plan-name-field")?.setAttribute("hidden", "");
+    }
+    showGroupSetup("");
+  });
 });
-elements.manualGroupCount.addEventListener("input", updateManualGroupSizePreview);
-elements.prepareManualGroupsButton.addEventListener("click", () => createGroupPlan("manual"));
+if (elements.manualGroupCount) {
+  elements.manualGroupCount.addEventListener("input", updateManualGroupSizePreview);
+}
+if (elements.prepareManualGroupsButton) {
+  elements.prepareManualGroupsButton.addEventListener("click", () => createGroupPlan("manual"));
+}
 elements.groupMaxSize.addEventListener("change", () => {
   state.groupMaxSize = Number(elements.groupMaxSize.value);
   renderGroupEditor();
@@ -5363,6 +5994,61 @@ elements.addGroupButton.addEventListener("click", () => {
     student_ids: [],
   });
   renderGroupEditor();
+});
+elements.teacherGroupWorkspace?.addEventListener("click", (event) => {
+  const addButton = event.target.closest("[data-teacher-add]");
+  if (addButton && state.teacherCurrentGroup) {
+    const studentId = Number(addButton.dataset.teacherAdd);
+    if (!state.teacherCurrentGroup.student_ids.includes(studentId)) {
+      state.teacherCurrentGroup.student_ids.push(studentId);
+      renderTeacherGroupWorkspace();
+    }
+    return;
+  }
+  const removeButton = event.target.closest("[data-teacher-remove]");
+  if (removeButton && state.teacherCurrentGroup) {
+    const studentId = Number(removeButton.dataset.teacherRemove);
+    state.teacherCurrentGroup.student_ids =
+      state.teacherCurrentGroup.student_ids.filter((id) => Number(id) !== studentId);
+    renderTeacherGroupWorkspace();
+    return;
+  }
+  if (event.target.closest("#register-teacher-group")) {
+    registerTeacherGroup();
+    return;
+  }
+  if (event.target.closest("#confirm-teacher-groups")) {
+    confirmTeacherGroups();
+    return;
+  }
+  if (event.target.closest("#modify-teacher-groups")) {
+    state.teacherGroupMode = "modifying";
+    renderTeacherGroupWorkspace();
+    return;
+  }
+  if (event.target.closest("#cancel-teacher-modify")) {
+    state.teacherGroupMode = "complete";
+    renderTeacherGroupWorkspace();
+  }
+});
+elements.teacherGroupWorkspace?.addEventListener("input", (event) => {
+  const currentName = event.target.closest("[data-teacher-current-name]");
+  if (currentName && state.teacherCurrentGroup) {
+    state.teacherCurrentGroup.name = currentName.value;
+  }
+  const groupName = event.target.closest("[data-teacher-group-name]");
+  if (groupName) {
+    const index = Number(groupName.dataset.teacherGroupName);
+    if (state.draftGroups[index]) state.draftGroups[index].name = groupName.value;
+  }
+});
+elements.teacherGroupWorkspace?.addEventListener("change", (event) => {
+  const select = event.target.closest("[data-teacher-move]");
+  if (!select) return;
+  const studentId = Number(select.dataset.teacherMove);
+  const targetIndex = Number(select.value);
+  moveStudentToGroup(studentId, targetIndex);
+  renderTeacherGroupWorkspace();
 });
 elements.saveGroupPlanButton.addEventListener("click", saveGroupPlan);
 elements.deleteGroupPlanButton.addEventListener("click", deleteGroupPlan);

@@ -93,8 +93,10 @@ class TestInfraestructura:
         assert "/sessions/select" in script.text
         assert "/group-expositions" in script.text
         assert "weekly-group-grades/details" in script.text
-        assert "grade-subheading" in script.text
-        assert ">Individual</th><th class=\"grade-subheading\">Grupal" in script.text
+        assert "Notas Individuales" in page.text
+        assert "Notas grupales" in page.text
+        assert "Puntaje de Cacería en Vivo" in page.text
+        assert "Comentario individual" in page.text
         assert "Falta la nota individual de" in script.text
         assert "Amarillo · cerca del tiempo máximo" in script.text
         assert "Rojo · tiempo máximo alcanzado" in script.text
@@ -130,9 +132,13 @@ class TestInfraestructura:
         assert 'id="groups-view"' in page.text
         assert 'id="group-method-select"' in page.text
         assert '<option value="random">Generar aleatoriamente</option>' in page.text
-        assert '<option value="manual">Configurar manualmente</option>' in page.text
+        assert '<option value="teacher">Asignación por docente</option>' in page.text
         assert 'id="group-generation-form" hidden' in page.text
-        assert 'id="manual-group-setup" hidden' in page.text
+        assert 'id="teacher-group-setup" hidden' in page.text
+        assert "startTeacherGroupAssignment" in script.text
+        assert "Registrar grupo" in script.text
+        assert "Confirmar grupos" in script.text
+        assert "Modificar grupos" in script.text
         assert 'id="create-auto-groups-button"' not in page.text
         assert 'id="create-manual-groups-button"' not in page.text
         assert 'aria-label="Eliminar ${escapeHtml(group.name)}"' in script.text
@@ -1056,14 +1062,18 @@ class TestSesionesYAsistencia:
         assert defaults.status_code == 200
         assert defaults.json()["min_minutes"] == 1
         assert defaults.json()["max_minutes"] == 5
+        assert defaults.json()["min_score"] == 0
+        assert defaults.json()["max_score"] == 5
 
         updated = client.put(
             f"/courses/{course_id}/exposure-time-settings",
-            json={"min_minutes": 3, "max_minutes": 12},
+            json={"min_minutes": 3, "max_minutes": 12, "min_score": 0, "max_score": 20},
         )
         assert updated.status_code == 200
         assert updated.json()["min_minutes"] == 3
         assert updated.json()["max_minutes"] == 12
+        assert updated.json()["min_score"] == 0
+        assert updated.json()["max_score"] == 20
 
         invalid = client.put(
             f"/courses/{course_id}/exposure-time-settings",
@@ -2096,6 +2106,71 @@ class TestNotasDeExposicionGrupal:
             client.get(f"{endpoint}/{body['id']}").json()
         ) == without_timestamps(updated.json())
 
+    def test_selected_group_exposition_registers_before_notes(self, client: TestClient):
+        course_id, student_ids, plan = self._course_with_plan(client)
+        endpoint = f"/courses/{course_id}/selected-group-expositions"
+        registered = client.post(
+            endpoint,
+            json={
+                "group_name": "Grupo 1",
+                "member_ids": student_ids[:2],
+                "group_plan_id": plan["id"],
+            },
+        )
+        assert registered.status_code == 201, registered.text
+        body = registered.json()
+        assert body["member_ids"] == student_ids[:2]
+        assert body["group_name"] == "Grupo 1"
+        listed = client.get(endpoint)
+        assert listed.status_code == 200
+        assert listed.json()[0]["id"] == body["id"]
+
+        exposition = client.post(
+            f"/courses/{course_id}/group-expositions",
+            json={
+                "group_name": "Grupo 1",
+                "group_score": 4,
+                "selected_id": body["id"],
+                "event": "Empatizar",
+                "members": [
+                    {
+                        "student_id": student_ids[0],
+                        "present": True,
+                        "score": 3,
+                        "comment": "Participación clara",
+                    },
+                    {
+                        "student_id": student_ids[1],
+                        "present": True,
+                        "score": 2,
+                        "comment": "Puede profundizar",
+                    },
+                ],
+                "comment": "Buen trabajo grupal",
+            },
+        )
+        assert exposition.status_code == 201, exposition.text
+        result = exposition.json()
+        assert result["event"] == "Empatizar"
+        assert result["selected_id"] == body["id"]
+        assert [member["final_score"] for member in result["members"]] == [7, 6]
+        assert [member["comment"] for member in result["members"]] == [
+            "Participación clara",
+            "Puede profundizar",
+        ]
+        assert result["comment"] == "Buen trabajo grupal"
+        details = client.get(
+            f"/courses/{course_id}/group-event-grades/details",
+            params={"student_id": student_ids[0], "event": "Empatizar"},
+        )
+        assert details.status_code == 200, details.text
+        detail = details.json()["expositions"][0]
+        assert detail["individual_score"] == 3
+        assert detail["group_score"] == 4
+        assert detail["final_score"] == 7
+        assert detail["individual_comment"] == "Participación clara"
+        assert detail["group_comment"] == "Buen trabajo grupal"
+
     def test_group_exposition_validations(self, client: TestClient):
         course_id, student_ids, _ = self._course_with_plan(client)
         other_course_id = new_course(client, "Curso ajeno")
@@ -2117,7 +2192,13 @@ class TestNotasDeExposicionGrupal:
             base.update(overrides)
             return base
 
-        assert client.post(endpoint, json=payload(group_score=5.1)).status_code == 422
+        assert client.post(endpoint, json=payload(group_score=5.1)).status_code == 400
+        assert client.put(
+            f"/courses/{course_id}/exposure-time-settings",
+            json={"min_minutes": 1, "max_minutes": 5, "min_score": 0, "max_score": 20},
+        ).status_code == 200
+        scale_record = client.post(endpoint, json=payload(group_score=18))
+        assert scale_record.status_code == 201
         assert client.post(endpoint, json=payload(members=[])).status_code == 422
         missing_score = client.post(
             endpoint,
@@ -2141,7 +2222,9 @@ class TestNotasDeExposicionGrupal:
         assert client.put(
             f"{endpoint}/9999", json={"group_score": 4, "members": payload()["members"]}
         ).status_code == 404
-        assert client.get(endpoint).json() == []
+        listed = client.get(endpoint).json()
+        assert len(listed) == 1
+        assert listed[0]["group_score"] == 18
 
     def test_scores_are_kept_when_group_plan_is_deleted(self, client: TestClient):
         course_id, student_ids, plan = self._course_with_plan(client)

@@ -112,6 +112,8 @@ from src.api.schemas import (
     GroupPlanResponse,
     GroupPlanUpdateRequest,
     ManualGroupPlanRequest,
+    SelectedGroupExpositionRegisterRequest,
+    SelectedGroupExpositionResponse,
     LoginRequest,
     ParticipationBatchRequest,
     ParticipationCommentRequest,
@@ -1945,6 +1947,8 @@ def get_exposure_time_settings(
         course_id=settings.course_id,
         min_minutes=settings.min_minutes,
         max_minutes=settings.max_minutes,
+        min_score=settings.min_score,
+        max_score=settings.max_score,
         updated_at=settings.updated_at,
     )
 
@@ -1964,13 +1968,19 @@ def update_exposure_time_settings(
         if uow.courses.get(course_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Curso {course_id} no encontrado.")
         settings = uow.exposure_time_settings.update(
-            course_id, payload.min_minutes, payload.max_minutes
+            course_id,
+            payload.min_minutes,
+            payload.max_minutes,
+            payload.min_score,
+            payload.max_score,
         )
         uow.commit()
     return ExposureTimeSettingsResponse(
         course_id=settings.course_id,
         min_minutes=settings.min_minutes,
         max_minutes=settings.max_minutes,
+        min_score=settings.min_score,
+        max_score=settings.max_score,
         updated_at=settings.updated_at,
     )
 
@@ -2351,6 +2361,28 @@ def weekly_grade_details(
 
 
 @app.get(
+    "/courses/{course_id}/group-event-grades/details",
+    tags=["análisis académico"],
+    dependencies=[Depends(require_course_access)],
+)
+def group_event_grade_details(
+    course_id: int,
+    student_id: int,
+    event: str,
+    user: AuthenticatedUser = Depends(current_user),
+    grade_service: GradeAnalysisService = Depends(get_grade_analysis_service),
+) -> dict:
+    if user.role not in ("administrador", "docente"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Solo el docente o administrador puede consultar detalles.")
+    try:
+        return grade_service.event_details(course_id, student_id, event)
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except GradeAnalysisError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@app.get(
     "/courses/{course_id}/weekly-group-grades/details",
     response_model=WeeklyGroupExpositionDetailsResponse,
     tags=["análisis académico"],
@@ -2381,6 +2413,8 @@ def _member_entries(members) -> List[GroupExpositionMemberEntry]:
             present=member.present,
             score=member.score,
             position=member.position,
+            comment=member.comment,
+            final_score=member.final_score,
         )
         for member in members
     ]
@@ -2400,7 +2434,78 @@ def _group_exposition_response(exposition) -> GroupExpositionResponse:
         plan_name=exposition.plan_name,
         comment=exposition.comment,
         duration_seconds=exposition.duration_seconds,
+        event=exposition.event,
+        selected_id=exposition.selected_id,
     )
+
+
+@app.post(
+    "/courses/{course_id}/selected-group-expositions",
+    response_model=SelectedGroupExpositionResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["exposiciones"],
+    dependencies=[Depends(require_course_access)],
+)
+def register_selected_group_exposition(
+    course_id: int,
+    payload: SelectedGroupExpositionRegisterRequest,
+    user: AuthenticatedUser = Depends(current_user),
+    exposition_service: GroupExpositionService = Depends(get_group_exposition_service),
+) -> SelectedGroupExpositionResponse:
+    if user.role not in ("administrador", "docente"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Solo el docente o administrador puede registrar grupos.")
+    try:
+        selected = exposition_service.register_selected(
+            course_id,
+            payload.group_name,
+            payload.member_ids,
+            payload.group_plan_id,
+            payload.class_session_id,
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except InvalidGroupExpositionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return SelectedGroupExpositionResponse(
+        id=selected.id,
+        course_id=selected.course_id,
+        group_name=selected.group_name,
+        member_ids=selected.member_ids,
+        selected_at=selected.selected_at,
+        group_plan_id=selected.group_plan_id,
+        class_session_id=selected.class_session_id,
+    )
+
+
+@app.get(
+    "/courses/{course_id}/selected-group-expositions",
+    response_model=List[SelectedGroupExpositionResponse],
+    tags=["exposiciones"],
+    dependencies=[Depends(require_course_access)],
+)
+def list_selected_group_expositions(
+    course_id: int,
+    user: AuthenticatedUser = Depends(current_user),
+    exposition_service: GroupExpositionService = Depends(get_group_exposition_service),
+) -> List[SelectedGroupExpositionResponse]:
+    if user.role not in ("administrador", "docente"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Solo el docente o administrador puede consultar grupos.")
+    try:
+        selected = exposition_service.list_selected(course_id)
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return [
+        SelectedGroupExpositionResponse(
+            id=item.id,
+            course_id=item.course_id,
+            group_name=item.group_name,
+            member_ids=item.member_ids,
+            selected_at=item.selected_at,
+            group_plan_id=item.group_plan_id,
+            class_session_id=item.class_session_id,
+        )
+        for item in selected
+    ]
 
 
 @app.post(
@@ -2426,6 +2531,8 @@ def record_group_exposition(
             group_plan_id=payload.group_plan_id,
             comment=payload.comment,
             duration_seconds=payload.duration_seconds,
+            event=payload.event,
+            selected_id=payload.selected_id,
         )
     except (CourseNotFoundError, SessionNotFoundError) as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -2455,6 +2562,7 @@ def update_group_exposition(
             members=_member_entries(payload.members),
             comment=payload.comment,
             duration_seconds=payload.duration_seconds,
+            event=payload.event,
         )
     except (CourseNotFoundError, GroupExpositionNotFoundError) as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -3275,6 +3383,26 @@ def quick_activity_qr(course_id: int, activity_id: int, request: Request) -> Res
 # --------------------------------------------------------------------------
 # Quiz en vivo (tipo Kahoot / Quizizz)
 # --------------------------------------------------------------------------
+
+
+@app.get(
+    "/courses/{course_id}/weekly-caceria-scores",
+    tags=["análisis académico"],
+)
+def weekly_caceria_scores(
+    course_id: int,
+    cycle_id: int,
+    request: Request,
+    user: AuthenticatedUser = Depends(current_user),
+) -> dict:
+    if user.role not in ("administrador", "docente"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Solo el docente o administrador puede consultar este análisis.")
+    if not request.app.state.app_context.auth_service.has_course_access(user, course_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No se encontró el curso autorizado.")
+    try:
+        return _quick_service(request).weekly_caceria_matrix(course_id, cycle_id)
+    except QuickActivityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
 @app.get(

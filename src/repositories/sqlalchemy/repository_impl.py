@@ -31,6 +31,7 @@ from src.domain.entities import (
     GroupExposition,
     GroupExpositionMemberEntry,
     GroupExpositionMemberScore,
+    SelectedGroupExposition,
     Student,
     StudentAccount,
     StudentEvaluationHistory,
@@ -83,6 +84,7 @@ from src.repositories.sqlalchemy.models import (
     DecisionRunORM,
     GroupExpositionMemberScoreORM,
     GroupExpositionORM,
+    SelectedGroupExpositionORM,
     QuickActivityORM,
     SelectionEventORM,
     TeacherCourseORM,
@@ -272,13 +274,24 @@ class SqlAlchemyExposureTimeSettingsRepository(ExposureTimeSettingsRepository):
     def get_or_create(self, course_id: int) -> ExposureTimeSettings:
         row = self._session.get(ExposureTimeSettingsORM, course_id)
         if row is None:
-            row = ExposureTimeSettingsORM(course_id=course_id, min_minutes=1, max_minutes=5)
+            row = ExposureTimeSettingsORM(
+                course_id=course_id,
+                min_minutes=1,
+                max_minutes=5,
+                min_score=0,
+                max_score=5,
+            )
             self._session.add(row)
             self._session.flush()
         return self._to_settings(row)
 
     def update(
-        self, course_id: int, min_minutes: int, max_minutes: int
+        self,
+        course_id: int,
+        min_minutes: int,
+        max_minutes: int,
+        min_score: float,
+        max_score: float,
     ) -> ExposureTimeSettings:
         row = self._session.get(ExposureTimeSettingsORM, course_id)
         if row is None:
@@ -286,11 +299,15 @@ class SqlAlchemyExposureTimeSettingsRepository(ExposureTimeSettingsRepository):
                 course_id=course_id,
                 min_minutes=min_minutes,
                 max_minutes=max_minutes,
+                min_score=min_score,
+                max_score=max_score,
             )
             self._session.add(row)
         else:
             row.min_minutes = min_minutes
             row.max_minutes = max_minutes
+            row.min_score = min_score
+            row.max_score = max_score
             row.updated_at = datetime.now(timezone.utc)
         self._session.flush()
         return self._to_settings(row)
@@ -301,6 +318,8 @@ class SqlAlchemyExposureTimeSettingsRepository(ExposureTimeSettingsRepository):
             course_id=row.course_id,
             min_minutes=row.min_minutes,
             max_minutes=row.max_minutes,
+            min_score=row.min_score,
+            max_score=row.max_score,
             updated_at=row.updated_at,
         )
 
@@ -1850,6 +1869,8 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
                     present=member.present,
                     score=member.score,
                     position=member.position,
+                    comment=member.comment,
+                    final_score=member.final_score,
                 )
                 for member, student in member_rows
             ],
@@ -1858,6 +1879,8 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
             plan_name=row.plan_name,
             comment=row.comment,
             duration_seconds=row.duration_seconds,
+            event=row.event,
+            selected_id=row.selected_id,
         )
 
     @staticmethod
@@ -1867,7 +1890,58 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
             score=entry.score,
             present=entry.present,
             position=entry.position,
+            comment=entry.comment,
+            final_score=entry.final_score,
         )
+
+    def register_selected(
+        self,
+        course_id: int,
+        group_name: str,
+        member_ids: List[int],
+        group_plan_id: Optional[int] = None,
+        class_session_id: Optional[int] = None,
+    ) -> SelectedGroupExposition:
+        row = SelectedGroupExpositionORM(
+            course_id=course_id,
+            group_name=group_name,
+            member_ids=[int(student_id) for student_id in member_ids],
+            group_plan_id=group_plan_id,
+            class_session_id=class_session_id,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return SelectedGroupExposition(
+            id=row.id,
+            course_id=row.course_id,
+            group_name=row.group_name,
+            member_ids=list(row.member_ids),
+            selected_at=row.selected_at,
+            group_plan_id=row.group_plan_id,
+            class_session_id=row.class_session_id,
+        )
+
+    def list_selected(self, course_id: int) -> List[SelectedGroupExposition]:
+        rows = self._session.execute(
+            select(SelectedGroupExpositionORM)
+            .where(SelectedGroupExpositionORM.course_id == course_id)
+            .order_by(
+                SelectedGroupExpositionORM.selected_at.desc(),
+                SelectedGroupExpositionORM.id.desc(),
+            )
+        ).scalars().all()
+        return [
+            SelectedGroupExposition(
+                id=row.id,
+                course_id=row.course_id,
+                group_name=row.group_name,
+                member_ids=list(row.member_ids),
+                selected_at=row.selected_at,
+                group_plan_id=row.group_plan_id,
+                class_session_id=row.class_session_id,
+            )
+            for row in rows
+        ]
 
     def create(
         self,
@@ -1880,6 +1954,8 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
         plan_name: Optional[str] = None,
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
+        selected_id: Optional[int] = None,
     ) -> GroupExposition:
         row = GroupExpositionORM(
             course_id=course_id,
@@ -1890,6 +1966,8 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
             group_score=group_score,
             comment=comment,
             duration_seconds=duration_seconds,
+            event=event,
+            selected_id=selected_id,
             member_scores=[self._member_row(entry) for entry in members],
         )
         self._session.add(row)
@@ -1907,6 +1985,7 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
         members: List[GroupExpositionMemberEntry],
         comment: Optional[str] = None,
         duration_seconds: Optional[int] = None,
+        event: str = "Formulación preliminar del problema",
     ) -> Optional[GroupExposition]:
         row = self._session.get(GroupExpositionORM, exposition_id)
         if row is None:
@@ -1914,6 +1993,7 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
         row.group_score = group_score
         row.comment = comment
         row.duration_seconds = duration_seconds
+        row.event = event
         row.updated_at = datetime.now(timezone.utc)
         existing = {member.student_id: member for member in row.member_scores}
         submitted_ids = {entry.student_id for entry in members}
@@ -1928,6 +2008,8 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
                 member.score = entry.score
                 member.present = entry.present
                 member.position = entry.position
+                member.comment = entry.comment
+                member.final_score = entry.final_score
         self._session.flush()
         return self._to_exposition(row)
 
