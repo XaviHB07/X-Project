@@ -1352,9 +1352,14 @@ class InMemoryGroupExpositionRepository(GroupExpositionRepository):
         return selected
 
     def list_selected(self, course_id: int) -> List[SelectedGroupExposition]:
+        recorded_ids = {
+            item.selected_id
+            for item in self._db.group_expositions.values()
+            if item.course_id == course_id and item.selected_id is not None
+        }
         selected = [
             item for item in self._db.selected_group_expositions.values()
-            if item.course_id == course_id
+            if item.course_id == course_id and item.id not in recorded_ids
         ]
         selected.sort(key=lambda item: (item.selected_at, item.id), reverse=True)
         return selected

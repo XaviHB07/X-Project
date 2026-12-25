@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import Date, cast, delete, func, select, update
+from sqlalchemy import Date, cast, delete, exists, func, select, update
 from sqlalchemy.orm import Session, load_only
 
 from src.domain.entities import (
@@ -1924,7 +1924,12 @@ class SqlAlchemyGroupExpositionRepository(GroupExpositionRepository):
     def list_selected(self, course_id: int) -> List[SelectedGroupExposition]:
         rows = self._session.execute(
             select(SelectedGroupExpositionORM)
-            .where(SelectedGroupExpositionORM.course_id == course_id)
+            .where(
+                SelectedGroupExpositionORM.course_id == course_id,
+                ~exists().where(
+                    GroupExpositionORM.selected_id == SelectedGroupExpositionORM.id
+                ),
+            )
             .order_by(
                 SelectedGroupExpositionORM.selected_at.desc(),
                 SelectedGroupExpositionORM.id.desc(),

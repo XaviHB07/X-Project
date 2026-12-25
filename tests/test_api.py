@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from src.repositories.sqlalchemy.models import (
     AuthSessionORM,
+    GroupExpositionMemberScoreORM,
     RoleORM,
     StudentORM,
     TeacherCourseORM,
@@ -87,12 +88,16 @@ class TestInfraestructura:
         assert 'id="grades-view"' in page.text
         assert 'id="expo-group-score"' in page.text
         assert 'id="expo-member-grades"' in page.text
+        assert 'id="roster-title-label"' in page.text
+        assert 'id="roster-check-label"' in page.text
         assert page.text.count('data-signal-light="') == 3
         assert script.status_code == 200
         assert script.headers["cache-control"] == "no-cache, must-revalidate, max-age=0"
         assert "/sessions/select" in script.text
         assert "/group-expositions" in script.text
         assert "weekly-group-grades/details" in script.text
+        assert 'data-round-group="${index}"' in script.text
+        assert "state.excludedGroupKeys.has(candidate.selectionKey)" in script.text
         assert "Notas Individuales" in page.text
         assert "Notas grupales" in page.text
         assert "Puntaje de Cacería en Vivo" in page.text
@@ -1890,7 +1895,17 @@ class TestRegistroParticipaciones:
             ).json()["id"]
             for i in range(2)
         ]
+        plan = client.post(
+            f"/courses/{course['id']}/group-plans/confirm",
+            json={
+                "name": "Distribución actual",
+                "max_group_size": 2,
+                "groups": [{"name": "Equipo actualizado", "student_ids": student_ids}],
+            },
+        )
+        assert plan.status_code == 201
         endpoint = f"/courses/{course['id']}/group-expositions"
+        exposition_ids = []
         for session_date, group_score, group_name, comment in (
             ("2032-03-02", 3, "Grupo 4", "Comentario compartido"),
             ("2032-03-05", 5, "Grupo 2", "Muy buena exposición"),
@@ -1913,15 +1928,39 @@ class TestRegistroParticipaciones:
                 },
             )
             assert recorded.status_code == 201
+            exposition_ids.append(recorded.json()["id"])
+
+        # Simula una exposición antigua a la que todavía no se le había
+        # calculado final_score; la matriz debe usar nota individual + grupal.
+        with client.app.state.app_context.auth_service._session_factory() as session:
+            legacy_score = session.query(GroupExpositionMemberScoreORM).filter_by(
+                exposition_id=exposition_ids[0], student_id=student_ids[0]
+            ).one()
+            legacy_score.final_score = None
+            session.commit()
 
         matrix = client.get(
             f"/courses/{course['id']}/weekly-grades",
             params={"cycle_id": cycle["id"]},
         )
         assert matrix.status_code == 200
-        students = {item["student_id"]: item for item in matrix.json()["students"]}
+        body = matrix.json()
+        assert body["events"] == [
+            "Formulación preliminar del problema",
+            "Empatizar",
+            "Definir el problema e idear soluciones",
+            "Primer versión del prototipo",
+            "Segunda versión del prototipo",
+            "Tercera versión del prototipo",
+            "ExpoLibro",
+        ]
+        students = {item["student_id"]: item for item in body["students"]}
         assert students[student_ids[0]]["group_averages"][0] == 4
         assert students[student_ids[1]]["group_averages"][0] == 4
+        assert students[student_ids[0]]["group_name"] == "Equipo actualizado"
+        assert students[student_ids[1]]["group_name"] == "Equipo actualizado"
+        assert students[student_ids[0]]["event_scores"][0] == 9
+        assert students[student_ids[0]]["event_scores"][1:] == [None] * 6
 
         details = client.get(
             f"/courses/{course['id']}/weekly-group-grades/details",
@@ -2125,6 +2164,16 @@ class TestNotasDeExposicionGrupal:
         assert listed.status_code == 200
         assert listed.json()[0]["id"] == body["id"]
 
+        pending = client.post(
+            endpoint,
+            json={
+                "group_name": "Grupo 2",
+                "member_ids": student_ids[2:],
+                "group_plan_id": plan["id"],
+            },
+        )
+        assert pending.status_code == 201, pending.text
+
         exposition = client.post(
             f"/courses/{course_id}/group-expositions",
             json={
@@ -2159,6 +2208,9 @@ class TestNotasDeExposicionGrupal:
             "Puede profundizar",
         ]
         assert result["comment"] == "Buen trabajo grupal"
+        remaining = client.get(endpoint)
+        assert remaining.status_code == 200
+        assert [item["id"] for item in remaining.json()] == [pending.json()["id"]]
         details = client.get(
             f"/courses/{course_id}/group-event-grades/details",
             params={"student_id": student_ids[0], "event": "Empatizar"},

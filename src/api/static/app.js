@@ -44,6 +44,7 @@ const state = {
   role: "profesor",
   present: new Set(),
   roundEligibleStudentIds: new Set(),
+  excludedGroupKeys: new Set(),
   lastSelectedStudentIds: new Set(),
   replacementEnabled: true,
   methods: [],
@@ -297,6 +298,7 @@ function showLogin(message = "") {
   state.session = null;
   state.proposal = null;
   state.groupPlans = [];
+  state.excludedGroupKeys = new Set();
   state.activeGroupPlanId = null;
   state.groupPlanEditing = false;
   state.draftGroups = [];
@@ -1313,30 +1315,71 @@ function updateMethodFields() {
 function renderStudents() {
   updateReplacementStatusFromEligibility();
   const students = state.students;
-  $("#roster-count").textContent = students.length;
+  const groupMode = selectedTarget() === "group";
+  const plan = groupMode ? selectedExpoPlan() : null;
+  const groups = plan?.groups || [];
+  $("#roster-eyebrow").textContent = groupMode ? "GRUPOS PARA LA RULETA" : "ASISTENCIA";
+  $("#roster-title-label").textContent = groupMode ? "Grupos" : "Estudiantes";
+  $("#roster-column-label").textContent = groupMode ? "GRUPO EXPOSITOR" : "ESTUDIANTE";
+  $("#roster-check-label").textContent = groupMode ? "EN RULETA" : "PRESENTE";
+  $("#roster-count").textContent = groupMode ? groups.length : students.length;
   $("#metric-students").textContent = students.length;
-  elements.studentList.innerHTML = students.map((student, index) => {
-    const id = Number(student.id);
-    const roundEligible = state.roundEligibleStudentIds.has(id);
-    const initial = (student.display_name || "?").trim().charAt(0).toUpperCase() || "?";
-    return `<article class="student-row roster-student-row" style="animation-delay:${Math.min(index * 22, 220)}ms">
-      <div class="student-identity">
-        <span class="student-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
-        <div class="student-name-block">
-          <div class="student-name">${escapeHtml(student.display_name)}</div>
-          <div class="student-meta">${escapeHtml(student.external_ref)} · ID ${id}</div>
+  if (groupMode) {
+    const membersById = new Map(students.map((student) => [Number(student.id), student]));
+    elements.studentList.innerHTML = groups.map((group, index) => {
+      const key = groupSelectionKey(plan, group);
+      const members = group.student_ids
+        .map((id) => membersById.get(Number(id)))
+        .filter(Boolean);
+      const included = !state.excludedGroupKeys.has(key);
+      return `<article class="student-row roster-student-row" style="animation-delay:${Math.min(index * 22, 220)}ms">
+        <div class="student-identity">
+          <span class="student-avatar" aria-hidden="true">G</span>
+          <div class="student-name-block">
+            <div class="student-name">${escapeHtml(group.name)}</div>
+            <div class="student-meta">${members.length} integrante${members.length === 1 ? "" : "s"}</div>
+          </div>
         </div>
-      </div>
-      <div class="student-actions">
-        <label class="attendance-control">
-          <input type="checkbox" data-round-id="${id}" ${roundEligible ? "checked" : ""} aria-label="Incluir a ${escapeHtml(student.display_name)} en la ronda" />
-          <span>Presente</span>
-        </label>
-      </div>
-    </article>`;
-  }).join("");
-  elements.listEmpty.hidden = students.length > 0;
-  elements.toggleAll.disabled = students.length === 0;
+        <div class="student-actions">
+          <label class="attendance-control">
+            <input type="checkbox" data-round-group="${index}" ${included ? "checked" : ""}
+              ${members.length ? "" : "disabled"}
+              aria-label="${included ? "Incluir" : "Excluir"} ${escapeHtml(group.name)} en la ruleta" />
+            <span>Incluir</span>
+          </label>
+        </div>
+      </article>`;
+    }).join("");
+    elements.listEmpty.hidden = groups.length > 0;
+    elements.listEmpty.querySelector("p").textContent = plan
+      ? "La propuesta seleccionada no contiene grupos."
+      : "Guarda una propuesta en «Trabajo en grupos» para mostrar los grupos.";
+    elements.toggleAll.disabled = groups.length === 0;
+  } else {
+    elements.studentList.innerHTML = students.map((student, index) => {
+      const id = Number(student.id);
+      const roundEligible = state.roundEligibleStudentIds.has(id);
+      const initial = (student.display_name || "?").trim().charAt(0).toUpperCase() || "?";
+      return `<article class="student-row roster-student-row" style="animation-delay:${Math.min(index * 22, 220)}ms">
+        <div class="student-identity">
+          <span class="student-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+          <div class="student-name-block">
+            <div class="student-name">${escapeHtml(student.display_name)}</div>
+            <div class="student-meta">${escapeHtml(student.external_ref)} · ID ${id}</div>
+          </div>
+        </div>
+        <div class="student-actions">
+          <label class="attendance-control">
+            <input type="checkbox" data-round-id="${id}" ${roundEligible ? "checked" : ""} aria-label="Incluir a ${escapeHtml(student.display_name)} en la ronda" />
+            <span>Presente</span>
+          </label>
+        </div>
+      </article>`;
+    }).join("");
+    elements.listEmpty.hidden = students.length > 0;
+    elements.listEmpty.querySelector("p").textContent = "Aún no hay estudiantes matriculados.";
+    elements.toggleAll.disabled = students.length === 0;
+  }
   updateSelectionControls();
 }
 
@@ -1380,11 +1423,18 @@ function updateSelectionControls() {
   const presentCount = state.present.size;
   const eligibleCount = roundEligibleStudents().length;
   $("#metric-present").textContent = presentCount;
+  const groupMode = selectedTarget() === "group";
+  const plan = groupMode ? selectedExpoPlan() : null;
+  const groups = plan?.groups || [];
+  const allGroupsIncluded = groups.length > 0
+    && groups.every((group) => !state.excludedGroupKeys.has(groupSelectionKey(plan, group)));
   const allSelected = state.students.length > 0 && eligibleCount === state.students.length;
-  elements.toggleAll.textContent = allSelected ? "Desmarcar todos" : "Marcar todos";
+  elements.toggleAll.textContent = groupMode
+    ? allGroupsIncluded ? "Desmarcar todos" : "Marcar todos"
+    : allSelected ? "Desmarcar todos" : "Marcar todos";
+  elements.markSessionPresent.hidden = groupMode;
   elements.markSessionPresent.disabled = !state.session || state.students.length === 0;
   elements.startRound.disabled = !state.course || state.students.length === 0;
-  const groupMode = selectedTarget() === "group";
   const groupCandidates = groupMode ? expoGroupCandidates() : [];
   elements.runButton.disabled = groupMode
     ? !state.course || groupCandidates.length === 0
@@ -1402,9 +1452,9 @@ function updateSelectionControls() {
   $("#expo-fields").hidden = !groupMode;
   if (groupMode) {
     elements.selectionNote.textContent = groupCandidates.length
-      ? `${groupCandidates.length} grupo${groupCandidates.length === 1 ? "" : "s"} con integrantes marcados para esta ronda.`
+      ? `${groupCandidates.length} grupo${groupCandidates.length === 1 ? "" : "s"} marcado${groupCandidates.length === 1 ? "" : "s"} para la ruleta.`
       : selectedExpoPlan()
-        ? "Marca estudiantes en la lista para que sus grupos puedan ser elegidos."
+        ? "Marca al menos un grupo y verifica que tenga integrantes presentes."
         : "Guarda una propuesta en «Trabajo en grupos» para elegir un grupo expositor.";
     $("#expo-settings-note").textContent = state.exposureTimeSettings
       ? `Cronómetro: mínimo ${state.exposureTimeSettings.min_minutes} min · máximo ${state.exposureTimeSettings.max_minutes} min.`
@@ -2192,6 +2242,7 @@ async function loadCourse(courseId, { remember = true } = {}) {
   }
   state.students = students;
   state.groupPlans = [];
+  state.excludedGroupKeys = new Set();
   state.activeGroupPlanId = null;
   state.groupPlanEditing = false;
   state.draftGroups = [];
@@ -4347,6 +4398,17 @@ $("#enroll-form").addEventListener("submit", async (event) => {
 });
 
 elements.studentList.addEventListener("change", async (event) => {
+  const groupInput = event.target.closest("[data-round-group]");
+  if (groupInput) {
+    const plan = selectedExpoPlan();
+    const group = plan?.groups[Number(groupInput.dataset.roundGroup)];
+    if (!plan || !group) return;
+    const key = groupSelectionKey(plan, group);
+    if (groupInput.checked) state.excludedGroupKeys.delete(key);
+    else state.excludedGroupKeys.add(key);
+    renderStudents();
+    return;
+  }
   const roundInput = event.target.closest("[data-round-id]");
   if (!roundInput) return;
   const id = Number(roundInput.dataset.roundId);
@@ -4381,7 +4443,10 @@ document.addEventListener("input", (event) => {
   if (!input) return;
   const normalized = input.value.replace(",", ".");
   const validFormat = /^\d*(?:\.\d*)?$/.test(normalized);
-  const validRange = normalized === "" || Number(normalized) <= 5;
+  const maxScore = input.hasAttribute("data-score-id")
+    ? 5
+    : Number(state.exposureTimeSettings?.max_score ?? 5);
+  const validRange = normalized === "" || Number(normalized) <= maxScore;
   if (!validFormat || !validRange) {
     input.value = input.dataset.lastValid || "";
     return;
@@ -4390,6 +4455,19 @@ document.addEventListener("input", (event) => {
 });
 
 elements.toggleAll.addEventListener("click", async () => {
+  if (selectedTarget() === "group") {
+    const plan = selectedExpoPlan();
+    if (!plan) return;
+    const allIncluded = plan.groups.every((group) =>
+      !state.excludedGroupKeys.has(groupSelectionKey(plan, group)));
+    plan.groups.forEach((group) => {
+      const key = groupSelectionKey(plan, group);
+      if (allIncluded) state.excludedGroupKeys.add(key);
+      else state.excludedGroupKeys.delete(key);
+    });
+    renderStudents();
+    return;
+  }
   const allPresent = state.students.length > 0 && state.present.size === state.students.length;
   const nextPresent = !allPresent;
   if (state.session) {
@@ -4539,21 +4617,28 @@ function selectedExpoPlan() {
   return state.groupPlans.find((plan) => plan.id === Number($("#expo-plan-select").value)) || null;
 }
 
+function groupSelectionKey(plan, group) {
+  return `${plan.id}:${group.name}`;
+}
+
 function expoGroupCandidates(plan = selectedExpoPlan()) {
   if (!plan) return [];
   const names = new Map(state.students.map((student) => [Number(student.id), student.display_name]));
   return plan.groups.map((group, index) => {
+    const key = groupSelectionKey(plan, group);
     const roster = group.student_ids.map(Number).filter((id) => names.has(id));
     const toMember = (id) => ({ id, name: names.get(id) });
     return {
       id: index + 1,
+      selectionKey: key,
       display_name: group.name,
       members: roster.filter((id) => state.roundEligibleStudentIds.has(id)).map(toMember),
       // Integrantes del grupo no marcados para esta ronda: no exponen ni entran
       // al sorteo de orden, pero sí aparecen en la tabla de notas (como ausentes).
       absentMembers: roster.filter((id) => !state.roundEligibleStudentIds.has(id)).map(toMember),
     };
-  }).filter((candidate) => candidate.members.length);
+  }).filter((candidate) =>
+    candidate.members.length && !state.excludedGroupKeys.has(candidate.selectionKey));
 }
 
 function groupStageCandidates() {
@@ -4572,7 +4657,7 @@ function renderExpoPlanOptions() {
   if (savedPlans.some((plan) => String(plan.id) === previous)) select.value = previous;
   else if (savedPlans.length) select.value = String(savedPlans[0].id);
   select.disabled = !savedPlans.length;
-  updateSelectionControls();
+  renderStudents();
   loadSelectedExpositions();
 }
 
@@ -4613,7 +4698,7 @@ async function startGroupStage() {
     return;
   }
   if (!expoGroupCandidates(plan).length) {
-    notify("Marca al menos un integrante de un grupo para poder seleccionarlo.", true);
+    notify("Marca un grupo que tenga integrantes presentes para poder seleccionarlo.", true);
     return;
   }
   state.stageFlow = {
@@ -4912,7 +4997,7 @@ function setupExpoGrades(candidate, selectedId = null) {
       <td class="expo-grade-name"><strong>${name}</strong>${listed ? "" : "<small>No marcado para esta ronda</small>"}</td>
       <td class="expo-grade-present"><input type="checkbox" data-grade-present="${id}" ${present ? "checked" : ""} aria-label="${name} estuvo presente" /></td>
       <td class="expo-grade-score"><input class="field participation-score" type="password" inputmode="decimal"
-        autocomplete="new-password" maxlength="6" data-expo-score data-grade-score="${id}" aria-label="Nota individual de ${name}, de ${min} a ${max}" /></td>
+        autocomplete="new-password" maxlength="8" data-expo-score data-grade-score="${id}" aria-label="Nota individual de ${name}, de ${min} a ${max}" /></td>
       <td class="expo-grade-comment"><textarea class="field" rows="2" maxlength="1000" data-expo-comment="${id}" aria-label="Comentario individual de ${name}" placeholder="Comentario individual"></textarea></td>
     </tr>`;
   };
@@ -5095,6 +5180,7 @@ $("#expo-grades-form").addEventListener("submit", async (event) => {
     grading.dirty = false;
     grading.savedAt = new Date().toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" });
     notify(updating ? "Notas de la exposición actualizadas." : "Notas de la exposición guardadas.");
+    if (!updating && grading.selectedId) await loadSelectedExpositions();
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -5277,8 +5363,8 @@ $("#expo-reset").addEventListener("click", () => {
   if (timer) setupExpoTimer(timer.minMs, timer.maxMs);
 });
 document.querySelectorAll('input[name="selection-target"]').forEach((input) =>
-  input.addEventListener("change", updateSelectionControls));
-$("#expo-plan-select").addEventListener("change", updateSelectionControls);
+  input.addEventListener("change", renderStudents));
+$("#expo-plan-select").addEventListener("change", renderStudents);
 
 $("#stage-score").addEventListener("input", (event) => {
   const input = event.currentTarget;

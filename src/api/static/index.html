@@ -349,8 +349,8 @@
             <section class="roster-panel" aria-labelledby="roster-title">
               <div class="panel-heading roster-heading">
                 <div>
-                  <p class="eyebrow">ASISTENCIA</p>
-                  <h2 id="roster-title">Estudiantes <span id="roster-count" class="count-badge">0</span></h2>
+                <p class="eyebrow" id="roster-eyebrow">ASISTENCIA</p>
+                <h2 id="roster-title"><span id="roster-title-label">Estudiantes</span> <span id="roster-count" class="count-badge">0</span></h2>
                 </div>
                 <div class="attendance-actions">
                   <button class="text-button" id="toggle-all-button" type="button" disabled>Marcar todos</button>
@@ -381,8 +381,8 @@
               </section>
 
               <div class="roster-toolbar">
-                <span>ESTUDIANTE</span>
-                <span>PRESENTE</span>
+                <span id="roster-column-label">ESTUDIANTE</span>
+                <span id="roster-check-label">PRESENTE</span>
               </div>
               <div class="student-list" id="student-list" aria-live="polite"></div>
               <div class="list-empty" id="list-empty" hidden>
@@ -1220,7 +1220,7 @@
               <div class="expo-group-grade">
                 <label class="form-label" for="expo-group-score" id="expo-group-score-label">Nota grupal</label>
                 <input id="expo-group-score" class="field participation-score" type="password" inputmode="decimal"
-                  autocomplete="new-password" maxlength="6" data-expo-score aria-label="Nota grupal" />
+                  autocomplete="new-password" maxlength="8" data-expo-score aria-label="Nota grupal" />
               </div>
               <div class="expo-grades-table-wrap">
                 <table class="expo-grades-table">

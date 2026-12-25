@@ -104,6 +104,7 @@ class GradeAnalysisService:
                 course_id, start_on, end_on
             )
             expositions = uow.group_expositions.list_by_course(course_id, limit=1000)
+            group_plans = uow.group_plans.list_by_course(course_id)
 
         totals: dict[tuple[int, int], tuple[float, int]] = {}
         for student_id, session_date, average, count in averages:
@@ -127,6 +128,13 @@ class GradeAnalysisService:
         }
         event_scores: dict[tuple[int, str], float] = {}
         member_group_names: dict[int, str] = {}
+        if group_plans:
+            current_plan = group_plans[0]
+            member_group_names = {
+                student_id: group.name
+                for group in current_plan.groups
+                for student_id in group.student_ids
+            }
         for exposition in expositions:
             for member in exposition.members:
                 computed_final = (
@@ -144,9 +152,10 @@ class GradeAnalysisService:
                     event_scores[key] = (
                         float(computed_final)
                         if current is None
-                        else max(current, float(member.final_score))
+                        else max(current, float(computed_final))
                     )
-                member_group_names.setdefault(member.student_id, exposition.group_name)
+                if not group_plans:
+                    member_group_names.setdefault(member.student_id, exposition.group_name)
 
         weeks = [
             {

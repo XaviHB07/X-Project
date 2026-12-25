@@ -894,12 +894,15 @@ class StudentWeeklyGradesResponse(BaseModel):
     display_name: str
     averages: List[Optional[float]]
     group_averages: List[Optional[float]]
+    group_name: Optional[str] = None
+    event_scores: List[Optional[float]]
 
 
 class WeeklyGradesResponse(BaseModel):
     course_id: int
     cycle_id: int
     weeks: List[GradeWeekResponse]
+    events: List[str]
     students: List[StudentWeeklyGradesResponse]
 
 
